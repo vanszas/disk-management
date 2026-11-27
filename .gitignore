@@ -1,0 +1,15 @@
+# Rust build artifacts & debug symbols
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local session handoffs & temporary logs
+/.handoffs/
+*.log
+/release-artifacts/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

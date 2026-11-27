@@ -1,0 +1,1855 @@
+pub mod apps_view;
+pub mod duplicates_view;
+pub mod files_view;
+mod growth_view;
+pub mod icons;
+pub mod junk_view;
+pub mod network_view;
+pub mod overview;
+mod performance_view;
+pub mod ram_view;
+pub mod services_view;
+pub mod startup_view;
+mod storage_view;
+mod system_tools_view;
+pub mod theme;
+mod usage_view;
+
+use crate::models::{
+    BackgroundItem, DriveInfo, DuplicateGroup, FolderSize, NetSnapshot, RamSnapshot, ScanMessage,
+    ScanReport, StartupApp, StorageSnapshot, format_bytes,
+};
+use crate::scanner;
+use crate::scanner::drives::list_drives;
+use crate::scanner::ram::capture_ram_snapshot;
+use crate::scanner::snapshot::{compute_folder_deltas, load_storage_snapshot};
+use crate::scanner::startup::list_startup_apps;
+use crate::ui::apps_view::{AppsViewState, render_apps_view};
+use crate::ui::duplicates_view::{DuplicatesViewState, render_duplicates_view};
+use crate::ui::files_view::{FilesViewState, render_files_view};
+use crate::ui::junk_view::{JunkViewState, render_junk_view};
+use crate::ui::network_view::{NetworkViewState, render_network_view};
+use crate::ui::overview::render_overview;
+use crate::ui::ram_view::{RamViewState, render_ram_view};
+use crate::ui::services_view::{ServicesViewState, render_services_view};
+use crate::ui::startup_view::{StartupViewState, render_startup_view};
+use crate::ui::theme::{
+    accent, accent_subtle, AppTheme, status_crit, status_safe, status_warn, text_dim,
+    text_primary, ThemeMode, apply_app_theme, truncate_middle,
+};
+use egui::{RichText, Stroke};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Overview,
+    Junk,
+    Growth,
+    Usage,
+    SpaceGoal,
+    Files,
+    Duplicates,
+    Apps,
+    Ram,
+    Performance,
+    StorageSettings,
+    StorageHistory,
+    Net,
+    Startup,
+    Services,
+    SystemTools,
+}
+
+impl Tab {
+    fn is_storage(self) -> bool {
+        matches!(
+            self,
+            Self::Junk
+                | Self::Growth
+                | Self::Usage
+                | Self::SpaceGoal
+                | Self::Files
+                | Self::Duplicates
+                | Self::StorageSettings
+                | Self::StorageHistory
+        )
+    }
+}
+
+pub struct DiskApp {
+    drives: Vec<DriveInfo>,
+    selected_drive: String,
+    fast_mode: bool,
+    folder_input: String,
+    folder_scope: Option<PathBuf>,
+    daily_scan: bool,
+    daily_checked: Option<(PathBuf, bool, chrono::NaiveDate)>,
+    growth_view: growth_view::GrowthView,
+    usage_view: usage_view::UsageView,
+    report: Option<ScanReport>,
+    active_tab: Tab,
+    scanning: bool,
+    scan_phase: String,
+    scan_percent: Option<u8>,
+    scan_detail: String,
+    scan_files_seen: u64,
+    scan_bytes_seen: u64,
+    scan_files_per_sec: u64,
+    scan_started: Option<std::time::Instant>,
+    storage_view: storage_view::StorageView,
+    storage_refresh: Option<std::time::Instant>,
+    audit_scope: Option<(PathBuf, bool)>,
+    audit_loading: bool,
+    audit_loading_started: Option<std::time::Instant>,
+    showing_saved_scan: bool,
+    scan_cancel: Option<Arc<AtomicBool>>,
+    rx: Option<Receiver<ScanMessage>>,
+    action_tx: Sender<ScanMessage>,
+    action_rx: Receiver<ScanMessage>,
+    action_busy: bool,
+    action_percent: Option<u8>,
+    action_started: Option<std::time::Instant>,
+    action_status: Option<String>,
+    cleaned_junk_paths: HashSet<PathBuf>,
+    pending_folder_recycle: Option<PathBuf>,
+    drill_stack: Vec<(PathBuf, Vec<FolderSize>)>,
+    prev_snapshot: Option<StorageSnapshot>,
+    folder_deltas: HashMap<PathBuf, i64>,
+    alerts_dismissed: bool,
+    junk_state: JunkViewState,
+    files_state: FilesViewState,
+    duplicates_groups: Vec<DuplicateGroup>,
+    duplicates_state: DuplicatesViewState,
+    apps_state: AppsViewState,
+    ram_snapshot: RamSnapshot,
+    ram_state: RamViewState,
+    performance: performance_view::PerformanceView,
+    net_snapshot: NetSnapshot,
+    net_state: NetworkViewState,
+    startup_apps: Vec<StartupApp>,
+    startup_state: StartupViewState,
+    background_items: Vec<BackgroundItem>,
+    services_state: ServicesViewState,
+    system_tools: system_tools_view::SystemToolsView,
+    picked_scan_pending: bool,
+    app_theme: AppTheme,
+    theme_applied: bool,
+    visual_audit: Option<VisualAudit>,
+}
+
+struct VisualAudit {
+    dir: PathBuf,
+    demo_mode: bool,
+    step: usize,
+    frames_on_step: u32,
+    started_step: Option<std::time::Instant>,
+    in_flight: Arc<AtomicBool>,
+    done: bool,
+}
+
+impl Default for DiskApp {
+    fn default() -> Self {
+        let drives = list_drives();
+        let selected_drive = drives
+            .first()
+            .map(|d| format!("{}:\\", d.letter))
+            .unwrap_or_else(|| r"C:\".to_string());
+        let (action_tx, action_rx) = mpsc::channel();
+        let ram_snapshot = capture_ram_snapshot();
+        let startup_apps = list_startup_apps();
+
+        Self {
+            drives,
+            selected_drive,
+            folder_input: String::new(),
+            folder_scope: None,
+            daily_scan: false,
+            daily_checked: None,
+            growth_view: Default::default(),
+            usage_view: Default::default(),
+            fast_mode: true,
+            report: None,
+            active_tab: Tab::Overview,
+            scanning: false,
+            scan_phase: String::new(),
+            scan_percent: None,
+            scan_detail: String::new(),
+            scan_files_seen: 0,
+            scan_bytes_seen: 0,
+            scan_files_per_sec: 0,
+            scan_started: None,
+            storage_view: Default::default(),
+            storage_refresh: None,
+            audit_scope: None,
+            audit_loading: false,
+            audit_loading_started: None,
+            showing_saved_scan: false,
+            scan_cancel: None,
+            rx: None,
+            action_tx,
+            action_rx,
+            action_busy: false,
+            action_percent: None,
+            action_started: None,
+            action_status: None,
+            cleaned_junk_paths: HashSet::new(),
+            pending_folder_recycle: None,
+            drill_stack: Vec::new(),
+            prev_snapshot: None,
+            folder_deltas: HashMap::new(),
+            alerts_dismissed: false,
+            junk_state: JunkViewState::default(),
+            files_state: FilesViewState::default(),
+            duplicates_groups: Vec::new(),
+            duplicates_state: DuplicatesViewState::default(),
+            apps_state: AppsViewState::default(),
+            ram_snapshot,
+            ram_state: RamViewState::default(),
+            performance: Default::default(),
+            net_snapshot: NetSnapshot::default(),
+            net_state: NetworkViewState::default(),
+            startup_apps,
+            startup_state: StartupViewState::default(),
+            background_items: Vec::new(),
+            services_state: ServicesViewState::default(),
+            system_tools: Default::default(),
+            picked_scan_pending: false,
+            app_theme: AppTheme::dark(),
+            theme_applied: false,
+            visual_audit: None,
+        }
+    }
+}
+
+impl DiskApp {
+    pub fn enable_visual_audit(&mut self, dir: PathBuf) {
+        let _ = std::fs::create_dir_all(&dir);
+        self.visual_audit = Some(VisualAudit {
+            dir,
+            demo_mode: false,
+            step: 0,
+            frames_on_step: 0,
+            started_step: None,
+            in_flight: Arc::new(AtomicBool::new(false)),
+            done: false,
+        });
+    }
+
+    pub fn enable_demo_screenshots(&mut self, dir: PathBuf) {
+        use crate::models::{FolderSize, JunkItem, JunkRisk};
+        let _ = std::fs::create_dir_all(&dir);
+
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const MIB: u64 = 1024 * 1024;
+        let drives = vec![
+            DriveInfo {
+                letter: "C".into(),
+                root: PathBuf::from(r"C:\"),
+                label: "Local Disk".into(),
+                total_bytes: 930 * GIB,
+                free_bytes: 318 * GIB,
+                used_bytes: 612 * GIB,
+            },
+            DriveInfo {
+                letter: "D".into(),
+                root: PathBuf::from(r"D:\"),
+                label: "Projects".into(),
+                total_bytes: 930 * GIB,
+                free_bytes: 520 * GIB,
+                used_bytes: 410 * GIB,
+            },
+        ];
+
+        let top_folders = vec![
+            FolderSize {
+                name: "Users".into(),
+                path: PathBuf::from(r"C:\Users"),
+                size_bytes: 248 * GIB,
+                file_count: 1_420_310,
+            },
+            FolderSize {
+                name: "Program Files".into(),
+                path: PathBuf::from(r"C:\Program Files"),
+                size_bytes: 118 * GIB,
+                file_count: 384_200,
+            },
+            FolderSize {
+                name: "Projects".into(),
+                path: PathBuf::from(r"C:\Projects"),
+                size_bytes: 96 * GIB,
+                file_count: 412_850,
+            },
+            FolderSize {
+                name: "Games".into(),
+                path: PathBuf::from(r"C:\Games"),
+                size_bytes: 84 * GIB,
+                file_count: 92_410,
+            },
+            FolderSize {
+                name: "ProgramData".into(),
+                path: PathBuf::from(r"C:\ProgramData"),
+                size_bytes: 34 * GIB,
+                file_count: 145_600,
+            },
+            FolderSize {
+                name: "Windows".into(),
+                path: PathBuf::from(r"C:\Windows"),
+                size_bytes: 32 * GIB,
+                file_count: 189_240,
+            },
+        ];
+
+        let junk_items = vec![
+            JunkItem {
+                name: "uv Python Cache".into(),
+                category: "Dev Cache".into(),
+                path: PathBuf::from(r"C:\Users\Developer\AppData\Local\uv\cache"),
+                size_bytes: 18 * GIB + 410 * MIB,
+                file_count: 142_310,
+                risk: JunkRisk::Safe,
+                description: "Cached Python wheels and archives".into(),
+                selected: true,
+            },
+            JunkItem {
+                name: "Ollama Local Models".into(),
+                category: "AI Cache".into(),
+                path: PathBuf::from(r"C:\Users\Developer\.ollama\models"),
+                size_bytes: 14 * GIB + 205 * MIB,
+                file_count: 12,
+                risk: JunkRisk::Review,
+                description: "Local LLM model weights".into(),
+                selected: false,
+            },
+            JunkItem {
+                name: "npm Cache".into(),
+                category: "Dev Cache".into(),
+                path: PathBuf::from(r"C:\Users\Developer\AppData\Local\npm-cache"),
+                size_bytes: 9 * GIB + 820 * MIB,
+                file_count: 54_120,
+                risk: JunkRisk::Safe,
+                description: "Node package tarball cache".into(),
+                selected: true,
+            },
+            JunkItem {
+                name: "Cargo Target Cache".into(),
+                category: "Dev Bloat".into(),
+                path: PathBuf::from(r"C:\Users\Developer\Projects\workspace\target"),
+                size_bytes: 7 * GIB + 615 * MIB,
+                file_count: 9_420,
+                risk: JunkRisk::Review,
+                description: "Compiled Rust build artifacts".into(),
+                selected: false,
+            },
+            JunkItem {
+                name: "User Temp Files".into(),
+                category: "System Temp".into(),
+                path: PathBuf::from(r"C:\Users\Developer\AppData\Local\Temp"),
+                size_bytes: 6 * GIB + 410 * MIB,
+                file_count: 18_940,
+                risk: JunkRisk::Safe,
+                description: "Temporary files safe to clean".into(),
+                selected: true,
+            },
+            JunkItem {
+                name: "HuggingFace Hub Cache".into(),
+                category: "AI Cache".into(),
+                path: PathBuf::from(r"C:\Users\Developer\.cache\huggingface"),
+                size_bytes: 5 * GIB + 205 * MIB,
+                file_count: 64,
+                risk: JunkRisk::Review,
+                description: "Downloaded model checkpoints".into(),
+                selected: false,
+            },
+            JunkItem {
+                name: "NVIDIA DXCache".into(),
+                category: "GPU Cache".into(),
+                path: PathBuf::from(r"C:\Users\Developer\AppData\Local\NVIDIA\DXCache"),
+                size_bytes: 4 * GIB + 102 * MIB,
+                file_count: 285,
+                risk: JunkRisk::Safe,
+                description: "Rebuilt automatically by GPU driver".into(),
+                selected: true,
+            },
+            JunkItem {
+                name: "Gradle Cache".into(),
+                category: "Dev Cache".into(),
+                path: PathBuf::from(r"C:\Users\Developer\.gradle\caches"),
+                size_bytes: 3 * GIB + 920 * MIB,
+                file_count: 31_400,
+                risk: JunkRisk::Safe,
+                description: "Cached JVM and Android dependencies".into(),
+                selected: true,
+            },
+        ];
+
+        self.drives = drives.clone();
+        self.selected_drive = r"C:\".into();
+        self.fast_mode = true;
+        self.folder_scope = None;
+        self.alerts_dismissed = true;
+        self.audit_scope = Some((PathBuf::from(r"C:\"), true));
+        self.audit_loading = false;
+        self.showing_saved_scan = false;
+        self.report = Some(ScanReport {
+            drives,
+            scanned_drive: r"C:\".into(),
+            junk_items,
+            top_folders,
+            total_scanned_files: 2_644_610,
+            total_scanned_bytes: 612 * GIB,
+            skipped_entries: 42,
+            duration_secs: 4.8,
+            scanned_at: Some(chrono::Local::now()),
+            fast_scan: Some(true),
+            ..Default::default()
+        });
+
+        self.usage_view.load_demo_data(
+            PathBuf::from(r"C:\"),
+            PathBuf::from(r"C:\Users\Developer\Projects"),
+            vec![
+                PathBuf::from(r"C:\"),
+                PathBuf::from(r"C:\Users\Developer"),
+            ],
+            vec![
+                (PathBuf::from(r"C:\Users\Developer\Projects\rust-workspace"), 34 * GIB, true),
+                (PathBuf::from(r"C:\Users\Developer\Projects\ai-models"), 22 * GIB, true),
+                (PathBuf::from(r"C:\Users\Developer\Projects\web-dashboard"), 14 * GIB, true),
+                (PathBuf::from(r"C:\Users\Developer\Projects\docker-volumes"), 11 * GIB, true),
+                (PathBuf::from(r"C:\Users\Developer\Projects\android-sdk"), 8 * GIB, true),
+                (PathBuf::from(r"C:\Users\Developer\Projects\media-assets"), 5 * GIB, true),
+                (PathBuf::from(r"C:\Users\Developer\Projects\game-builds"), 2 * GIB, true),
+            ],
+            vec![
+                ("rlib".into(), 18 * GIB),
+                ("safetensors".into(), 16 * GIB),
+                ("pack".into(), 9 * GIB),
+                ("pdb".into(), 6 * GIB),
+                ("wasm".into(), 3 * GIB),
+            ],
+            96 * GIB,
+            412_850,
+        );
+
+        self.visual_audit = Some(VisualAudit {
+            dir,
+            demo_mode: true,
+            step: 0,
+            frames_on_step: 0,
+            started_step: None,
+            in_flight: Arc::new(AtomicBool::new(false)),
+            done: false,
+        });
+    }
+
+    fn step_visual_audit(&mut self, ctx: &egui::Context) {
+        const SHOTS: [(&str, Tab, f32, f32, ThemeMode); 12] = [
+            ("01_overview_wide_dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
+            ("02_usage_wide_dark.png", Tab::Usage, 1280.0, 740.0, ThemeMode::Dark),
+            ("03_junk_wide_dark.png", Tab::Junk, 1280.0, 740.0, ThemeMode::Dark),
+            ("04_performance_wide_dark.png", Tab::Performance, 1280.0, 740.0, ThemeMode::Dark),
+            ("05_ram_wide_dark.png", Tab::Ram, 1280.0, 740.0, ThemeMode::Dark),
+            ("06_tools_wide_dark.png", Tab::SystemTools, 1280.0, 740.0, ThemeMode::Dark),
+            ("07_growth_wide_dark.png", Tab::Growth, 1280.0, 740.0, ThemeMode::Dark),
+            ("08_files_wide_dark.png", Tab::Files, 1280.0, 740.0, ThemeMode::Dark),
+            ("09_overview_narrow_dark.png", Tab::Overview, 760.0, 620.0, ThemeMode::Dark),
+            ("10_usage_narrow_dark.png", Tab::Usage, 760.0, 620.0, ThemeMode::Dark),
+            ("11_overview_wide_light.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Light),
+            ("12_progress_wide_dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
+        ];
+        const DEMO_SHOTS: [(&str, Tab, f32, f32, ThemeMode); 5] = [
+            ("overview-dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
+            ("overview-light.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Light),
+            ("overview-progress.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
+            ("disk-usage.png", Tab::Usage, 1280.0, 740.0, ThemeMode::Dark),
+            ("cleanup-cache.png", Tab::Junk, 1280.0, 740.0, ThemeMode::Dark),
+        ];
+
+        let Some(ref mut audit) = self.visual_audit else {
+            return;
+        };
+        if audit.done {
+            return;
+        }
+        if audit.in_flight.load(Ordering::Acquire) {
+            ctx.request_repaint();
+            return;
+        }
+        let shots: &[(&str, Tab, f32, f32, ThemeMode)] = if audit.demo_mode {
+            &DEMO_SHOTS
+        } else {
+            &SHOTS
+        };
+        if audit.step >= shots.len() {
+            self.scanning = false;
+            self.scan_percent = None;
+            self.scan_detail.clear();
+            self.scan_started = None;
+            self.action_busy = false;
+            self.action_percent = None;
+            self.action_status = None;
+            audit.done = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        let (filename, tab, w, h, mode) = shots[audit.step];
+        let is_progress_shot = if audit.demo_mode {
+            audit.step == 2
+        } else {
+            audit.step == 11
+        };
+        if audit.frames_on_step == 0 {
+            audit.started_step = Some(std::time::Instant::now());
+            self.active_tab = tab;
+            if self.app_theme.mode != mode {
+                self.app_theme = match mode {
+                    ThemeMode::Dark => AppTheme::dark(),
+                    ThemeMode::Light => AppTheme::light(),
+                };
+                apply_app_theme(ctx, &self.app_theme);
+            }
+            if is_progress_shot {
+                self.scanning = true;
+                self.scan_phase = "Fast Scan".into();
+                self.scan_percent = Some(47);
+                self.scan_bytes_seen = 356 * (1 << 30);
+                self.scan_files_seen = 1_842_100;
+                self.scan_files_per_sec = 92_105;
+                self.scan_detail = r"C:\Users\Developer\AppData\Local\uv\cache".into();
+                self.scan_started = Some(
+                    std::time::Instant::now() - std::time::Duration::from_secs(19),
+                );
+                self.action_busy = true;
+                self.action_percent = Some(64);
+                self.action_status = Some("Cleaning [2/4] npm-cache: 46/72...".into());
+            } else if audit.demo_mode {
+                self.scanning = false;
+                self.scan_percent = None;
+                self.scan_detail.clear();
+                self.scan_started = None;
+                self.action_busy = false;
+                self.action_percent = None;
+                self.action_status = None;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+        }
+
+        audit.frames_on_step += 1;
+        let elapsed_ms = audit.started_step.map_or(0, |t| t.elapsed().as_millis());
+        let data_pending = if is_progress_shot {
+            false
+        } else if audit.demo_mode {
+            tab == Tab::Overview && self.performance.sample.sampled_at.is_none() && elapsed_ms < 2500
+        } else {
+            match tab {
+                Tab::Usage => self.usage_view.is_busy(),
+                Tab::Growth => self.growth_view.is_busy(),
+                Tab::SystemTools => self.system_tools.is_busy(),
+                Tab::Performance => self.performance.sample.sampled_at.is_none() || elapsed_ms < 1200,
+                _ => self.audit_loading,
+            }
+        };
+        let ready = audit.frames_on_step >= 12 && (!data_pending || elapsed_ms >= 5000);
+        if ready {
+            let out_path = audit.dir.join(filename);
+            let flag = Arc::clone(&audit.in_flight);
+            flag.store(true, Ordering::Release);
+            let ctx_cb = ctx.clone();
+            ctx.request_screenshot(move |img| {
+                let _ = write_rgba_png(&out_path, &img);
+                flag.store(false, Ordering::Release);
+                ctx_cb.request_repaint();
+            });
+            audit.step += 1;
+            audit.frames_on_step = 0;
+        }
+        ctx.request_repaint();
+    }
+}
+
+fn png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(data);
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in tag.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+fn write_rgba_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Result<()> {
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    let [w, h] = image.size;
+    let mut raw = Vec::with_capacity(h * (1 + w * 4));
+    for y in 0..h {
+        raw.push(0);
+        let row = &image.pixels[y * w..(y + 1) * w];
+        for p in row {
+            raw.extend_from_slice(&[p.r(), p.g(), p.b(), p.a()]);
+        }
+    }
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(&raw)?;
+    let idat = enc.finish()?;
+
+    let mut png = Vec::with_capacity(idat.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png_chunk(&mut png, b"IHDR", &ihdr);
+    png_chunk(&mut png, b"IDAT", &idat);
+    png_chunk(&mut png, b"IEND", &[]);
+    std::fs::write(path, png)
+}
+
+impl DiskApp {
+    fn scan_target(&self) -> PathBuf {
+        self.folder_scope
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&self.selected_drive))
+    }
+
+    fn scan_label(&self) -> &'static str {
+        if self.folder_scope.is_some() {
+            "Scan Folder"
+        } else {
+            "Scan Drive"
+        }
+    }
+
+    fn prompt_scan(&mut self, ui: &mut egui::Ui, reason: &str) {
+        if !self.audit_loading
+            && !self.scanning
+            && scan_prompt(ui, reason, self.scan_label(), !self.action_busy)
+        {
+            self.trigger_scan(ui.ctx());
+        }
+    }
+
+    fn trigger_scan(&mut self, ctx: &egui::Context) {
+        if self.scanning || self.action_busy {
+            return;
+        }
+        let root = self.scan_target();
+        if !root.is_dir() {
+            self.action_status = Some(format!("Location unavailable: {}", root.display()));
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let scope = (root.clone(), self.fast_mode);
+        self.showing_saved_scan = self.audit_scope.as_ref() == Some(&scope)
+            && self
+                .report
+                .as_ref()
+                .is_some_and(|report| report.scanned_at.is_some());
+        self.audit_scope = Some(scope);
+        self.audit_loading = false;
+        self.rx = Some(rx);
+        self.scan_cancel = Some(Arc::clone(&cancel));
+        self.scanning = true;
+        self.scan_phase = "Initializing".to_string();
+        self.scan_percent = Some(0);
+        self.scan_detail = format!("Preparing scan on {}", root.display());
+        self.scan_files_seen = 0;
+        self.scan_bytes_seen = 0;
+        self.scan_files_per_sec = 0;
+        self.scan_started = Some(std::time::Instant::now());
+        self.action_status = None;
+        self.junk_state.confirm_clean = false;
+        self.cleaned_junk_paths.clear();
+        self.drill_stack.clear();
+        self.prev_snapshot = if self.folder_scope.is_none() {
+            load_storage_snapshot(&self.selected_drive)
+        } else {
+            None
+        };
+        self.folder_deltas.clear();
+
+        if !self.showing_saved_scan {
+            self.report = Some(ScanReport {
+                drives: self.drives.clone(),
+                scanned_drive: root.display().to_string(),
+                ..Default::default()
+            });
+        }
+
+        let previous_bytes = self
+            .report
+            .as_ref()
+            .filter(|_| self.showing_saved_scan)
+            .filter(|report| report.fast_scan == Some(self.fast_mode))
+            .map(|report| report.total_scanned_bytes);
+        scanner::start_scan(
+            root,
+            self.fast_mode,
+            previous_bytes,
+            cancel,
+            tx,
+            ctx.clone(),
+        );
+    }
+
+    fn handle_message(&mut self, msg: ScanMessage) -> bool {
+        match msg {
+            ScanMessage::Progress {
+                phase,
+                detail,
+                files_seen,
+                bytes_seen,
+                files_per_sec,
+                percent,
+            } => {
+                self.scan_percent = Some(self.scan_percent.unwrap_or(0).max(percent.min(99)));
+                self.scan_phase = phase;
+                self.scan_detail = detail;
+                self.scan_files_seen = files_seen;
+                self.scan_bytes_seen = bytes_seen;
+                self.scan_files_per_sec = files_per_sec;
+
+                false
+            }
+            ScanMessage::AppsReady(apps) => {
+                if self.showing_saved_scan {
+                    return false;
+                }
+                if let Some(ref mut rep) = self.report {
+                    rep.installed_apps = apps;
+                }
+                false
+            }
+            ScanMessage::JunkReady(known_junk) => {
+                if self.showing_saved_scan {
+                    return false;
+                }
+                if let Some(ref mut rep) = self.report {
+                    let mut dev: Vec<_> = rep
+                        .junk_items
+                        .iter()
+                        .filter(|j| j.category == "Dev Bloat")
+                        .cloned()
+                        .collect();
+                    let mut combined = known_junk;
+                    combined.append(&mut dev);
+                    combined.retain(|j| !self.cleaned_junk_paths.contains(&j.path));
+                    combined.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    rep.junk_items = combined;
+                }
+                false
+            }
+            ScanMessage::DriveSnapshot {
+                heavy_files,
+                top_folders,
+                dev_bloat,
+                total_files,
+                total_bytes,
+                skipped_entries,
+            } => {
+                if self.showing_saved_scan {
+                    return false;
+                }
+                if let Some(ref mut rep) = self.report {
+                    rep.heavy_files = heavy_files;
+                    rep.top_folders = top_folders;
+                    rep.total_scanned_files = total_files;
+                    rep.total_scanned_bytes = total_bytes;
+                    rep.skipped_entries = skipped_entries;
+
+                    let mut known: Vec<_> = rep
+                        .junk_items
+                        .iter()
+                        .filter(|j| j.category != "Dev Bloat")
+                        .cloned()
+                        .collect();
+                    known.extend(dev_bloat);
+                    known.retain(|j| !self.cleaned_junk_paths.contains(&j.path));
+                    known.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    rep.junk_items = known;
+                }
+                false
+            }
+            ScanMessage::Completed(mut report, history_error) => {
+                self.growth_view.invalidate();
+                self.usage_view.invalidate();
+                let completed = report.scanned_at.is_some();
+                let kept = self.showing_saved_scan && !completed;
+                if completed {
+                    self.scan_percent = Some(100);
+                    self.scan_phase = "Scan complete".into();
+                } else {
+                    self.scan_phase = "Scan stopped".into();
+                    self.action_status = Some("Scan stopped · partial results".into());
+                }
+                self.showing_saved_scan = false;
+                if history_error.is_some() {
+                    self.action_status = history_error;
+                }
+                self.drives = report.drives.clone();
+                report
+                    .junk_items
+                    .retain(|j| !self.cleaned_junk_paths.contains(&j.path));
+                if let Some(ref prev) = self.prev_snapshot {
+                    self.folder_deltas = compute_folder_deltas(&report, prev);
+                }
+                if kept {
+                    self.action_status = Some("Scan stopped · showing the saved report".into());
+                } else {
+                    self.report = Some(report);
+                }
+                self.scan_started = None;
+                self.storage_view.changed();
+                if let Some(at) = self.report.as_ref().and_then(|report| report.scanned_at) {
+                    self.action_status
+                        .get_or_insert_with(|| format!("History saved · {}", at.format("%H:%M")));
+                }
+                self.scanning = false;
+                self.scan_cancel = None;
+                true
+            }
+            ScanMessage::RamUpdated(snap) => {
+                self.ram_snapshot = snap;
+                false
+            }
+            ScanMessage::NetUpdated(snap) => {
+                self.net_snapshot = snap;
+                self.net_state.in_flight = false;
+                false
+            }
+            ScanMessage::StartupUpdated(list) => {
+                self.startup_apps = list;
+                false
+            }
+            ScanMessage::DrillReady { path, folders } => {
+                self.action_busy = false;
+                self.action_percent = None;
+                self.action_started = None;
+                self.action_status = None;
+                self.drill_stack.push((path, folders));
+                false
+            }
+            ScanMessage::DuplicatesProgress { progress, detail } => {
+                self.duplicates_state.progress = progress.clamp(0.0, 1.0);
+                self.duplicates_state.progress_text = detail;
+                false
+            }
+            ScanMessage::DuplicatesReady(groups) => {
+                self.duplicates_state.scanning = false;
+                self.duplicates_state.progress = 1.0;
+                self.duplicates_state.progress_text.clear();
+                self.duplicates_state.cancel_flag = None;
+                self.duplicates_groups = groups;
+                false
+            }
+            ScanMessage::BackgroundReady(items) => {
+                self.background_items = items;
+                false
+            }
+            ScanMessage::ActionProgress { percent, detail } => {
+                self.action_busy = true;
+                if self.action_started.is_none() {
+                    self.action_started = Some(std::time::Instant::now());
+                }
+                self.action_percent = Some(percent.min(99));
+                self.action_status = Some(detail);
+                false
+            }
+            ScanMessage::StorageProgress(message) => {
+                self.action_busy = true;
+                if self.action_started.is_none() {
+                    self.action_started = Some(std::time::Instant::now());
+                }
+                self.action_status = Some(message);
+                false
+            }
+            ScanMessage::StorageSavedReport(root, fast, result) => {
+                if !self.scanning && self.audit_scope.as_ref() == Some(&(root, fast)) {
+                    self.audit_loading = false;
+                    self.audit_loading_started = None;
+                    match result {
+                        Ok(report) => {
+                            self.report = report;
+                            self.drill_stack.clear();
+                        }
+                        Err(err) => {
+                            self.action_status = Some(format!("Saved scan unavailable: {err}"))
+                        }
+                    }
+                }
+                false
+            }
+            ScanMessage::StorageDrives(drives) => {
+                self.drives = drives;
+                false
+            }
+            ScanMessage::FolderPicked(path) => {
+                self.folder_input = path.display().to_string();
+                self.folder_scope = Some(path);
+                self.picked_scan_pending = true;
+                false
+            }
+            ScanMessage::ActionFinished {
+                message,
+                freed_bytes,
+                updated_drives,
+                updated_junk,
+                removed_file,
+                removed_folder,
+                updated_apps,
+            } => {
+                self.storage_view.changed();
+                self.action_busy = false;
+                self.action_percent = None;
+                self.action_started = None;
+                self.action_status = Some(message);
+                self.drives = updated_drives.clone();
+
+                if let Some(ref mut rep) = self.report {
+                    rep.drives = updated_drives;
+                    rep.total_scanned_bytes = rep.total_scanned_bytes.saturating_sub(freed_bytes);
+
+                    if let Some(junk_updates) = updated_junk {
+                        for (path, rem_bytes, rem_files) in junk_updates {
+                            if rem_bytes == 0 && rem_files == 0 {
+                                self.cleaned_junk_paths.insert(path.clone());
+                                rep.junk_items.retain(|j| j.path != path);
+                            } else if let Some(item) =
+                                rep.junk_items.iter_mut().find(|j| j.path == path)
+                            {
+                                item.size_bytes = rem_bytes;
+                                item.file_count = rem_files;
+                                item.selected = false;
+                            }
+                        }
+                        rep.junk_items
+                            .retain(|j| j.size_bytes > 0 || j.file_count > 0);
+                        rep.junk_items
+                            .sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    }
+
+                    if let Some(ref fpath) = removed_file {
+                        for grp in &mut self.duplicates_groups {
+                            grp.files.retain(|f| f.path != *fpath);
+                            grp.wasted_bytes = grp
+                                .size_bytes
+                                .saturating_mul((grp.files.len() as u64).saturating_sub(1));
+                        }
+                        self.duplicates_groups.retain(|g| g.files.len() >= 2);
+                        rep.heavy_files.retain(|f| f.path != *fpath);
+                        for (_, drilled) in &mut self.drill_stack {
+                            for folder in drilled.iter_mut() {
+                                if fpath.starts_with(&folder.path) {
+                                    folder.size_bytes =
+                                        folder.size_bytes.saturating_sub(freed_bytes);
+                                    folder.file_count = folder.file_count.saturating_sub(1);
+                                }
+                            }
+                        }
+                        for folder in &mut rep.top_folders {
+                            if fpath.starts_with(&folder.path) {
+                                folder.size_bytes = folder.size_bytes.saturating_sub(freed_bytes);
+                                folder.file_count = folder.file_count.saturating_sub(1);
+                            }
+                        }
+                        rep.top_folders
+                            .sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+                    }
+
+                    if let Some(ref dpath) = removed_folder {
+                        for (_, drilled) in &mut self.drill_stack {
+                            drilled.retain(|f| f.path != *dpath);
+                        }
+                        rep.top_folders.retain(|f| f.path != *dpath);
+                        rep.heavy_files.retain(|f| !f.path.starts_with(dpath));
+                        rep.junk_items.retain(|j| !j.path.starts_with(dpath));
+                    }
+
+                    if let Some(apps) = updated_apps {
+                        rep.installed_apps = apps;
+                    }
+                }
+                false
+            }
+            ScanMessage::Error(err) => {
+                self.scan_phase = "Scan failed".to_string();
+                self.action_status = Some(err.clone());
+                self.scan_detail = err;
+                self.scanning = false;
+                self.scan_cancel = None;
+                true
+            }
+        }
+    }
+
+    fn poll_channels(&mut self) {
+        let mut scan_msgs = Vec::new();
+        if let Some(ref rx) = self.rx {
+            while let Ok(msg) = rx.try_recv() {
+                scan_msgs.push(msg);
+            }
+        }
+        let mut finished = false;
+        for msg in scan_msgs {
+            if self.handle_message(msg) {
+                finished = true;
+            }
+        }
+        if finished {
+            self.rx = None;
+        }
+
+        let mut action_msgs = Vec::new();
+        while let Ok(msg) = self.action_rx.try_recv() {
+            action_msgs.push(msg);
+        }
+        for msg in action_msgs {
+            self.handle_message(msg);
+        }
+    }
+
+    fn navigation(&mut self, ui: &mut egui::Ui, wide: bool) {
+        if wide {
+            egui::ScrollArea::vertical()
+                .id_salt("sidebar_nav_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let btn_w = (ui.available_width() - 6.0).max(120.0);
+                    let nav_group = |ui: &mut egui::Ui, title: &str| {
+                        ui.add_space(7.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(title)
+                                    .size(10.0)
+                                    .strong()
+                                    .color(text_dim()),
+                            );
+                        });
+                        ui.add_space(2.0);
+                    };
+
+                    if icons::nav_item(
+                        ui,
+                        btn_w,
+                        self.active_tab == Tab::Overview,
+                        icons::NavIcon::Overview,
+                        "Overview",
+                    )
+                    .clicked()
+                    {
+                        self.active_tab = Tab::Overview;
+                    }
+
+                    nav_group(ui, "STORAGE");
+                    for (tab, icon, label) in [
+                        (Tab::Usage, icons::NavIcon::DiskUsage, "Disk Usage"),
+                        (Tab::Junk, icons::NavIcon::Cleanup, "Cleanup & Cache"),
+                        (Tab::Files, icons::NavIcon::HeavyFiles, "Heavy Files"),
+                        (Tab::Duplicates, icons::NavIcon::Duplicates, "Duplicates"),
+                        (Tab::Growth, icons::NavIcon::Growth, "Growth & Alerts"),
+                        (Tab::SpaceGoal, icons::NavIcon::SpaceGoal, "Space Goal"),
+                    ] {
+                        if icons::nav_item(ui, btn_w, self.active_tab == tab, icon, label).clicked() {
+                            self.active_tab = tab;
+                        }
+                    }
+
+                    nav_group(ui, "SYSTEM");
+                    for (tab, icon, label) in [
+                        (Tab::Performance, icons::NavIcon::GpuVram, "GPU, VRAM & CPU"),
+                        (Tab::Ram, icons::NavIcon::Ram, "RAM & Focus"),
+                        (Tab::Apps, icons::NavIcon::Apps, "Installed Apps"),
+                        (Tab::Startup, icons::NavIcon::Startup, "Startup Apps"),
+                        (Tab::Services, icons::NavIcon::Tasks, "Background Tasks"),
+                        (Tab::Net, icons::NavIcon::Network, "Network"),
+                        (Tab::SystemTools, icons::NavIcon::Locksmith, "Locksmith & WSL2"),
+                    ] {
+                        if icons::nav_item(ui, btn_w, self.active_tab == tab, icon, label).clicked() {
+                            self.active_tab = tab;
+                        }
+                    }
+
+                    nav_group(ui, "APP");
+                    for (tab, icon, label) in [
+                        (Tab::StorageHistory, icons::NavIcon::History, "Action History"),
+                        (Tab::StorageSettings, icons::NavIcon::Settings, "Settings"),
+                    ] {
+                        if icons::nav_item(ui, btn_w, self.active_tab == tab, icon, label).clicked() {
+                            self.active_tab = tab;
+                        }
+                    }
+                    ui.add_space(6.0);
+                    let theme_label = match self.app_theme.mode {
+                        ThemeMode::Dark => "Switch to Light",
+                        ThemeMode::Light => "Switch to Dark",
+                    };
+                    if icons::theme_toggle_button(ui, btn_w, theme_label).clicked() {
+                        self.app_theme = match self.app_theme.mode {
+                            ThemeMode::Dark => AppTheme::light(),
+                            ThemeMode::Light => AppTheme::dark(),
+                        };
+                        apply_app_theme(ui.ctx(), &self.app_theme);
+                    }
+                });
+            return;
+        }
+
+        for (tab, name, selected) in [
+            (Tab::Overview, "Overview", self.active_tab == Tab::Overview),
+            (Tab::Usage, "Storage", self.active_tab.is_storage()),
+            (Tab::Performance, "GPU/VRAM", self.active_tab == Tab::Performance),
+            (Tab::Ram, "RAM", self.active_tab == Tab::Ram),
+        ] {
+            if ui.add(egui::Button::selectable(selected, name)).clicked() {
+                self.active_tab = tab;
+            }
+        }
+        ui.menu_button("More", |ui| {
+            for (tab, label) in [
+                (Tab::Apps, "Installed Apps"),
+                (Tab::Startup, "Startup Apps"),
+                (Tab::Services, "Background Tasks"),
+                (Tab::Net, "Network"),
+                (Tab::SystemTools, "Locksmith & WSL2"),
+                (Tab::StorageHistory, "Action History"),
+                (Tab::StorageSettings, "Settings"),
+            ] {
+                if ui.selectable_label(self.active_tab == tab, label).clicked() {
+                    self.active_tab = tab;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui
+                .button(match self.app_theme.mode {
+                    ThemeMode::Dark => "Light theme",
+                    ThemeMode::Light => "Dark theme",
+                })
+                .clicked()
+            {
+                self.app_theme = match self.app_theme.mode {
+                    ThemeMode::Dark => AppTheme::light(),
+                    ThemeMode::Light => AppTheme::dark(),
+                };
+                apply_app_theme(ui.ctx(), &self.app_theme);
+                ui.close();
+            }
+        });
+    }
+}
+
+impl eframe::App for DiskApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render(ui);
+    }
+}
+
+impl DiskApp {
+    fn render(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if !self.theme_applied {
+            apply_app_theme(&ctx, &self.app_theme);
+            self.theme_applied = true;
+        }
+
+        self.poll_channels();
+        if self.picked_scan_pending {
+            self.picked_scan_pending = false;
+            self.trigger_scan(&ctx);
+        }
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        self.performance.tick(
+            &ctx,
+            !minimized && self.active_tab == Tab::Performance,
+            !minimized && self.active_tab == Tab::Overview,
+        );
+        let wide = ui.available_width() >= 1020.;
+        let demo_mode = self.visual_audit.as_ref().is_some_and(|a| a.demo_mode);
+        let root = self.scan_target();
+        let scope = (root.clone(), self.fast_mode);
+        if !demo_mode && !self.scanning && !self.action_busy && self.audit_scope.as_ref() != Some(&scope) {
+            self.audit_scope = Some(scope);
+            self.scan_percent = None;
+            self.audit_loading = true;
+            self.audit_loading_started = Some(std::time::Instant::now());
+            self.report = None;
+            self.prev_snapshot = None;
+            self.folder_deltas.clear();
+            let tx = self.action_tx.clone();
+            let ctx = ctx.clone();
+            let fast = self.fast_mode;
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let result =
+                    scanner::growth::load_audit(&root, fast).map_err(|err| err.to_string());
+                let _ = tx.send(ScanMessage::StorageSavedReport(root, fast, result));
+                ctx.request_repaint();
+            });
+        }
+        if !demo_mode {
+            self.growth_view.poll(ui, &root, self.fast_mode);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(60));
+        if !demo_mode
+            && !self.scanning
+            && self
+                .storage_refresh
+                .is_none_or(|time| time.elapsed().as_secs() >= 60)
+        {
+            self.storage_refresh = Some(std::time::Instant::now());
+            let tx = self.action_tx.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(ScanMessage::StorageDrives(list_drives()));
+                ctx.request_repaint();
+            });
+        }
+        if self.daily_scan {
+            ctx.request_repaint_after(std::time::Duration::from_secs(60));
+            if !self.scanning && !self.action_busy {
+                let key = (
+                    self.scan_target(),
+                    self.fast_mode,
+                    chrono::Local::now().date_naive(),
+                );
+                if self.daily_checked.as_ref() != Some(&key) {
+                    if !scanner::growth::recorded(&key.0, key.1, key.2) {
+                        self.trigger_scan(&ctx);
+                    }
+                    self.daily_checked = Some(key);
+                }
+            }
+        }
+
+        // Single responsive top navigation & telemetry bar
+        egui::Panel::top("top_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(self.app_theme.colors.surface)
+                    .stroke(Stroke::new(1.0, self.app_theme.colors.border))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ui, |ui| {
+                let render_controls = |ui: &mut egui::Ui, app: &mut DiskApp| {
+                    if app.scanning {
+                        let stop_btn = egui::Button::new(
+                            RichText::new("Stop").size(12.0).color(status_crit()),
+                        )
+                        .stroke(Stroke::new(1.0, status_crit()));
+                        if ui.add_enabled(app.scan_phase != "Saving history", stop_btn).clicked() {
+                            if let Some(ref cancel) = app.scan_cancel {
+                                cancel.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    } else {
+                        let scan_btn = egui::Button::new(
+                            RichText::new(app.scan_label()).size(12.0).color(text_primary()),
+                        )
+                        .fill(accent_subtle())
+                        .stroke(Stroke::new(1.0, accent()));
+                        if ui.add_enabled(!app.action_busy, scan_btn).clicked() {
+                            app.trigger_scan(&ctx);
+                        }
+                    }
+
+                    ui.add_enabled_ui(!app.scanning, |ui| ui.horizontal_wrapped(|ui| {
+                    if app.folder_scope.is_some() && ui.button("Use drive").clicked() {
+                        app.folder_scope = None;
+                    }
+                    egui::ComboBox::from_id_salt("drive_selector")
+                        .selected_text(&app.selected_drive)
+                        .width(58.0)
+                        .show_ui(ui, |ui| {
+                            for d in &app.drives {
+                                let val = format!("{}:\\", d.letter);
+                                if ui.selectable_value(&mut app.selected_drive, val.clone(), val).clicked() {
+                                    app.folder_scope = None;
+                                }
+                            }
+                        });
+
+                    ui.menu_button("Scan options", |ui| {
+                    ui.checkbox(&mut app.fast_mode, "Fast scan").on_hover_text(
+                        "Fast Scan: skip crawling deep Windows internals (WinSxS, System32, DriverStore, .git); known caches are still audited.",
+                    );
+
+                    if ui.checkbox(&mut app.daily_scan, "Daily scan").on_hover_text(
+                        "Record the current drive or folder once a day while the app is open."
+                    ).changed() {
+                        app.daily_checked = None;
+                    }
+
+                    if let Some(ref rep) = app.report {
+                        if ui.button("Export").on_hover_text("Export disk-audit-report.json").clicked() {
+                            if let Ok(json) = serde_json::to_string_pretty(rep) {
+                                let out = PathBuf::from("disk-audit-report.json");
+                                if std::fs::write(&out, json).is_ok() {
+                                    app.action_status =
+                                        Some("Exported disk-audit-report.json".to_string());
+                                }
+                            }
+                        }
+                    }
+                    });
+                    if let Some(folder) = &app.folder_scope {
+                        let label = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+                        ui.label(theme::truncate_middle(&label, 24)).on_hover_text(folder.display().to_string());
+                    }
+                    }));
+                };
+
+                if !wide {
+                    ui.horizontal_wrapped(|ui| self.navigation(ui, false));
+                }
+                if self.active_tab.is_storage() || self.active_tab == Tab::Overview || self.scanning
+                    || self.active_tab == Tab::Apps
+                {
+                    ui.horizontal_wrapped(|ui| render_controls(ui, self));
+                }
+
+                if let Some(percent) = self.scan_percent
+                    && (self.scanning
+                        || ((self.active_tab.is_storage()
+                            || self.active_tab == Tab::Overview
+                            || self.active_tab == Tab::Apps)
+                            && self.action_status.is_some()))
+                {
+                    ui.add_space(6.0);
+                    if self.scanning {
+                        if self.showing_saved_scan {
+                            ui.weak("Showing the last completed scan");
+                        }
+                        let elapsed = self
+                            .scan_started
+                            .map_or(0, |started| started.elapsed().as_secs());
+                        let eta = if percent >= 8 && percent < 98 && elapsed >= 2 {
+                            let est_total = (elapsed as f32 * 100.0 / f32::from(percent)).round() as u64;
+                            format!(" · ~{}s left", est_total.saturating_sub(elapsed))
+                        } else {
+                            String::new()
+                        };
+                        let summary = format!(
+                            "{elapsed}s elapsed{eta} · {} · {} files ({}/s){}",
+                            format_bytes(self.scan_bytes_seen),
+                            self.scan_files_seen,
+                            self.scan_files_per_sec,
+                            if self.scan_detail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {}", truncate_middle(&self.scan_detail, 46))
+                            }
+                        );
+                        theme::loading_bar(ui, percent, &self.scan_phase, Some(&summary));
+                    } else {
+                        theme::loading_bar(ui, percent, &self.scan_phase, None);
+                    }
+                }
+
+                if self.audit_loading
+                    && (self.active_tab == Tab::Overview || self.active_tab.is_storage())
+                {
+                    ui.add_space(6.0);
+                    let started = *self
+                        .audit_loading_started
+                        .get_or_insert_with(std::time::Instant::now);
+                    let pct = theme::estimated_loading_pct(started, 900.0);
+                    let target_str = root.display().to_string();
+                    theme::loading_bar(ui, pct, "Loading Saved Scan", Some(&target_str));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                }
+
+                if self.action_busy || self.action_status.is_some() {
+                    ui.add_space(6.0);
+                    if self.action_busy {
+                        let started = *self
+                            .action_started
+                            .get_or_insert_with(std::time::Instant::now);
+                        let pct = self
+                            .action_percent
+                            .unwrap_or_else(|| theme::estimated_loading_pct(started, 1500.0));
+                        ui.horizontal(|ui| {
+                            let bar_w = (ui.available_width() - 64.0).max(160.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(bar_w, 30.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_max_width(bar_w);
+                                    theme::loading_bar(
+                                        ui,
+                                        pct,
+                                        "Working",
+                                        self.action_status.as_deref(),
+                                    );
+                                },
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Stop").size(11.5).color(status_crit()),
+                                    )
+                                    .small(),
+                                )
+                                .on_hover_text("Stop after the current item finishes")
+                                .clicked()
+                            {
+                                crate::actions::request_action_cancel();
+                                self.action_status =
+                                    Some("Stopping after current item...".to_string());
+                            }
+                        });
+                        if self.action_percent.is_none() {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                        }
+                    } else if let Some(msg) = self.action_status.clone() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(msg).size(11.5).color(status_safe()));
+                            if ui.small_button("Dismiss").clicked() {
+                                self.action_status = None;
+                                if !self.scanning {
+                                    self.scan_percent = None;
+                                }
+                            }
+                        });
+                    }
+                }
+
+                // Zero-overhead threshold alert strip
+                if !self.alerts_dismissed {
+                    let mut alerts: Vec<String> = Vec::new();
+                    let threshold = crate::storage::preferences().low_gib.saturating_mul(1 << 30);
+                    let low_drive = self.drives.iter().find(|drive| drive.free_bytes < threshold);
+                    if let Some(drive) = low_drive {
+                        alerts.push(format!("{}: has {} free", drive.letter, format_bytes(drive.free_bytes)));
+                    }
+                    for (path, growth, _) in self.growth_view.watch_alerts().iter().take(3) {
+                        alerts.push(format!("{} +{}", path.display(), format_bytes(*growth)));
+                    }
+                    if self.ram_snapshot.summary.memory_load_pct >= 85 {
+                        alerts.push(format!(
+                            "RAM at {}%",
+                            self.ram_snapshot.summary.memory_load_pct
+                        ));
+                    }
+                    if !alerts.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!("Alert: {}", alerts.join("  ·  ")))
+                                    .size(11.5)
+                                    .color(status_warn()),
+                            );
+                            if let Some(drive) = low_drive
+                                && ui.small_button("Review storage").clicked()
+                            {
+                                self.selected_drive = format!("{}:\\", drive.letter);
+                                self.folder_scope = None;
+                                self.active_tab = Tab::Growth;
+                            }
+                            if !self.growth_view.watch_alerts().is_empty()
+                                && ui.small_button("View watched growth").clicked()
+                            {
+                                self.active_tab = Tab::Growth;
+                            }
+                            if ui.small_button("Dismiss").clicked() {
+                                self.alerts_dismissed = true;
+                            }
+                        });
+                    }
+                }
+            });
+
+        if wide {
+            egui::Panel::left("main_navigation")
+                .resizable(false)
+                .exact_size(196.)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::bg_surface())
+                        .stroke(Stroke::new(1.0, theme::border()))
+                        .inner_margin(egui::Margin::symmetric(10, 10)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        icons::draw_database_logo(ui, 24.0);
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new("DiskManagement")
+                                .size(14.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                    });
+                    ui.add_space(8.);
+                    self.navigation(ui, true);
+                });
+        }
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::colors().background)
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ui, |ui| {
+                let mut started_msg: Option<String> = None;
+                let mut saved_snapshot: Option<(StorageSnapshot, String)> = None;
+
+                if !wide && self.active_tab.is_storage() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (tab, name) in [(Tab::Usage, "Disk usage"), (Tab::SpaceGoal, "Space goal"), (Tab::Growth, "Growth"),
+                            (Tab::Files,"Files"), (Tab::Junk,"Cache"), (Tab::Duplicates,"Duplicates")] {
+                            if ui.selectable_label(self.active_tab == tab, name).clicked() { self.active_tab = tab; }
+                        }
+                        ui.menu_button("Manage", |ui| {
+                            for (tab,name) in [(Tab::StorageHistory,"Action history"), (Tab::StorageSettings,"Storage settings")] {
+                                if ui.selectable_label(self.active_tab == tab, name).clicked() { self.active_tab = tab; ui.close(); }
+                            }
+                        });
+                    });
+                    ui.separator();
+                }
+                match self.active_tab {
+                    Tab::Overview => {
+                        egui::ScrollArea::vertical().id_salt("overview_scroll").show(ui, |ui| {
+                        let root = self.scan_target();
+                        let growth = self.growth_view.overview_label(ui, &root, self.fast_mode);
+                        theme::section_header(
+                            ui,
+                            "Overview",
+                            Some(&format!("{growth} · Click CPU/GPU/VRAM/RAM or drive cards")),
+                        );
+                        ui.add_space(6.);
+                        if let Some(open_ram) = self.performance.overview(ui) {
+                            self.active_tab = if open_ram { Tab::Ram } else { Tab::Performance };
+                        }
+                        ui.add_space(8.);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(!self.scanning && !self.action_busy, egui::Button::new("Browse Folder..."))
+                                .on_hover_text("Pick a folder with Windows Explorer to scan")
+                                .clicked()
+                            {
+                                crate::actions::spawn_pick_folder(self.action_tx.clone(), ctx.clone());
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.folder_input)
+                                    .hint_text(r"Or paste folder path, e.g. C:\Users\Name\Downloads")
+                                    .desired_width((ui.available_width() - 220.0).clamp(160.0, 360.0)),
+                            );
+                            if ui
+                                .add_enabled(!self.scanning && !self.action_busy, egui::Button::new("Scan Folder"))
+                                .clicked()
+                            {
+                                let path = std::path::Path::new(self.folder_input.trim());
+                                match path.canonicalize() {
+                                    Ok(path) if path.is_dir() && std::path::Path::new(self.folder_input.trim()).is_absolute() => {
+                                        self.folder_scope = Some(path);
+                                        self.trigger_scan(&ctx);
+                                    }
+                                    _ => self.action_status = Some("Enter an existing absolute folder path.".into()),
+                                }
+                            }
+                        });
+                        ui.add_space(8.);
+                        let old_drive = self.selected_drive.clone();
+                        render_overview(
+                            ui,
+                            &self.drives,
+                            &mut self.selected_drive,
+                            self.report.as_ref(),
+                            self.prev_snapshot.as_ref(),
+                            &self.folder_deltas,
+                            &mut self.drill_stack,
+                            &mut self.pending_folder_recycle,
+                            self.action_busy,
+                            &self.action_tx,
+                            &mut started_msg,
+                            &mut saved_snapshot,
+                        );
+                        if self.selected_drive != old_drive {
+                            self.folder_scope = None;
+                        }
+                        if self.report.is_none() {
+                            self.prompt_scan(ui, "Scan this location to see what takes up space.");
+                        }
+                        });
+                    }
+                    Tab::SpaceGoal | Tab::StorageHistory | Tab::StorageSettings => {
+                        if let Some(drive) = self.drives.iter().find(|drive| self.selected_drive.get(..1) == Some(drive.letter.as_str())) {
+                            let page = match self.active_tab {
+                                Tab::StorageHistory => storage_view::Page::History,
+                                Tab::StorageSettings => storage_view::Page::Settings,
+                                _ => storage_view::Page::Goal,
+                            };
+                            let scan_label = self.scan_label();
+                            let requested = self.storage_view.render(ui, drive, self.report.as_ref(), &self.duplicates_groups,
+                                self.action_busy || self.scanning, &self.action_tx, &mut started_msg, page,
+                                scan_label, !self.audit_loading && !self.scanning);
+                            match requested {
+                                Some(storage_view::ScanRequest::Audit) => self.trigger_scan(&ctx),
+                                Some(storage_view::ScanRequest::Duplicates) => {
+                                    if !self.duplicates_state.scanning {
+                                        self.duplicates_state.scope =
+                                            crate::ui::duplicates_view::DupScope::FullDrive;
+                                        self.duplicates_state.begin_scan(
+                                            vec![drive.root.clone()],
+                                            &self.action_tx,
+                                            &ctx,
+                                        );
+                                    }
+                                    self.active_tab = Tab::Duplicates;
+                                }
+                                None => {}
+                            }
+                        } else { ui.label("Select an available local drive."); }
+                    }
+                    Tab::Usage => {
+                        let root = self.scan_target();
+                        let label = self.scan_label();
+                        if self.usage_view.render(ui, &root, self.fast_mode, label, !self.scanning && !self.action_busy) {
+                            self.trigger_scan(&ctx);
+                        }
+                    }
+                    Tab::Growth => {
+                        let root = self.scan_target();
+                        let label = self.scan_label();
+                        if self.growth_view.render(ui, &root, self.fast_mode, label, !self.scanning && !self.action_busy) {
+                            self.trigger_scan(&ctx);
+                        }
+                    }
+                    Tab::Junk => {
+                        if let Some(ref mut rep) = self.report {
+                            render_junk_view(
+                                ui,
+                                &mut rep.junk_items,
+                                &mut self.junk_state,
+                                self.action_busy || self.scanning,
+                                &self.action_tx,
+                                &mut started_msg,
+                            );
+                        } else {
+                            self.prompt_scan(ui, "Scan this location to find cache and junk.");
+                        }
+                    }
+                    Tab::Files => {
+                        if let Some(ref rep) = self.report {
+                            render_files_view(
+                                ui,
+                                &rep.heavy_files,
+                                &mut self.files_state,
+                                self.action_busy,
+                                &self.action_tx,
+                                &mut started_msg,
+                            );
+                        } else {
+                            self.prompt_scan(ui, "Scan this location to find large files.");
+                        }
+                    }
+                    Tab::Apps => {
+                        if let Some(ref rep) = self.report {
+                            table_viewport(ui, |ui| {
+                            render_apps_view(
+                                ui,
+                                &rep.installed_apps,
+                                &mut self.apps_state,
+                                self.action_busy,
+                                &self.action_tx,
+                                &mut started_msg,
+                            );
+                            });
+                        } else {
+                            self.prompt_scan(ui, "Run a scan to list installed applications.");
+                        }
+                    }
+                    Tab::Ram => {
+                        if !minimized && self.ram_state.auto_refresh {
+                            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+                        }
+                        table_viewport(ui, |ui| {
+                        render_ram_view(
+                            ui,
+                            &self.ram_snapshot,
+                            &mut self.ram_state,
+                            self.action_busy,
+                            &self.action_tx,
+                            &mut started_msg,
+                        );
+                        });
+                    }
+                    Tab::Performance => {
+                        if self.performance.render(ui) { self.active_tab = Tab::Ram; }
+                    }
+                    Tab::Net => {
+                        if !minimized && self.net_state.auto_refresh {
+                            ctx.request_repaint_after(std::time::Duration::from_secs(4));
+                        }
+                        table_viewport(ui, |ui| {
+                        render_network_view(
+                            ui,
+                            &self.net_snapshot,
+                            &mut self.net_state,
+                            self.action_busy,
+                            &self.action_tx,
+                            &mut started_msg,
+                        );
+                        });
+                    }
+                    Tab::Duplicates => {
+                        table_viewport(ui, |ui| {
+                        render_duplicates_view(
+                            ui,
+                            &self.selected_drive,
+                            &mut self.duplicates_groups,
+                            &mut self.duplicates_state,
+                            self.action_busy,
+                            &self.action_tx,
+                            &mut started_msg,
+                        );
+                        });
+                    }
+                    Tab::Startup => {
+                        table_viewport(ui, |ui| {
+                        render_startup_view(
+                            ui,
+                            &self.startup_apps,
+                            &mut self.startup_state,
+                            self.action_busy,
+                            &self.action_tx,
+                            &mut started_msg,
+                        );
+                        });
+                    }
+                    Tab::Services => {
+                        table_viewport(ui, |ui| {
+                        render_services_view(
+                            ui,
+                            &self.background_items,
+                            &mut self.services_state,
+                            self.action_busy,
+                            &self.action_tx,
+                            &mut started_msg,
+                        );
+                        });
+                    }
+                    Tab::SystemTools => {
+                        self.system_tools.render(ui);
+                    }
+                }
+
+                if let Some((snap, msg)) = saved_snapshot {
+                    if let Some(ref rep) = self.report {
+                        self.folder_deltas = compute_folder_deltas(rep, &snap);
+                    }
+                    self.prev_snapshot = Some(snap);
+                    self.action_status = Some(msg);
+                }
+
+                if let Some(msg) = started_msg {
+                    self.action_busy = true;
+                    self.action_started = Some(std::time::Instant::now());
+                    self.action_percent = Some(1);
+                    self.action_status = Some(msg);
+                }
+            });
+
+        self.step_visual_audit(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_scan_keeps_its_last_percent_and_completed_scan_reaches_100() {
+        let mut app = DiskApp::default();
+        app.handle_message(ScanMessage::Progress {
+            phase: "Fast Scan".into(),
+            detail: String::new(),
+            files_seen: 100,
+            bytes_seen: 2000,
+            files_per_sec: 50,
+            percent: 41,
+        });
+        app.handle_message(ScanMessage::Completed(ScanReport::default(), None));
+        assert_eq!(app.scan_percent, Some(41));
+        assert_eq!(app.scan_phase, "Scan stopped");
+        let completed = ScanReport {
+            scanned_at: Some(chrono::Local::now()),
+            ..Default::default()
+        };
+        app.handle_message(ScanMessage::Completed(completed, None));
+        assert_eq!(app.scan_percent, Some(100));
+        assert_eq!(app.scan_phase, "Scan complete");
+    }
+
+    #[test]
+    fn primary_pages_render_at_supported_sizes_and_scaling() {
+        let mut app = DiskApp::default();
+        for native_scale in [1.0, 1.5] {
+            for physical_width in [640.0, 840.0, 1280.0] {
+                let ctx = egui::Context::default();
+                for tab in [
+                    Tab::Overview,
+                    Tab::Usage,
+                    Tab::SpaceGoal,
+                    Tab::Growth,
+                    Tab::Performance,
+                    Tab::SystemTools,
+                ] {
+                    app.active_tab = tab;
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(physical_width / native_scale, 720. / native_scale),
+                        )),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(native_scale);
+                    let mut output = ctx.run_ui(input, |ui| app.render(ui));
+                    output.textures_delta.clear();
+                    assert!(
+                        !output.shapes.is_empty(),
+                        "{tab:?} at {physical_width}px / scale {native_scale}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn table_viewport(ui: &mut egui::Ui, render: impl FnOnce(&mut egui::Ui)) {
+    const TABLE_WIDTH: f32 = 770.;
+    if ui.available_width() >= TABLE_WIDTH {
+        render(ui);
+    } else {
+        egui::ScrollArea::horizontal()
+            .id_salt("legacy_table")
+            .show(ui, |ui| {
+                ui.set_min_width(TABLE_WIDTH);
+                render(ui);
+            });
+    }
+}
+
+fn scan_prompt(ui: &mut egui::Ui, message: &str, label: &str, enabled: bool) -> bool {
+    ui.label(message);
+    ui.add_enabled(enabled, egui::Button::new(label)).clicked()
+}

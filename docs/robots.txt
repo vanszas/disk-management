@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://vanszas.github.io/disk-management/sitemap.xml

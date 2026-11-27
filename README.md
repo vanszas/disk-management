@@ -1,0 +1,130 @@
+<div align="center">
+
+<img src="docs/favicon.svg" alt="DiskManagement Logo" width="68" height="68" />
+
+# DiskManagement
+
+**Fast, minimalist Windows disk space analyzer, developer cache cleaner, and live GPU/VRAM & RAM monitor — compiled into a single native Rust executable.**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-3B82F6.svg)](LICENSE)
+[![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-10B981.svg)](https://github.com/vanszas/disk-management/releases/tag/v0.1.0)
+[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078D6.svg)](https://github.com/vanszas/disk-management/releases/latest)
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20egui-orange.svg)](Cargo.toml)
+[![Website](https://img.shields.io/badge/Website-GitHub%20Pages-6366F1.svg)](https://vanszas.github.io/disk-management/)
+
+[Download v0.1.0 (`.exe`)](https://github.com/vanszas/disk-management/releases/latest) · [Official Landing Page](https://vanszas.github.io/disk-management/) · [Report a Bug](https://github.com/vanszas/disk-management/issues) · [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
+
+</div>
+
+---
+
+## Overview
+
+**DiskManagement** is an open-source, lightweight Windows utility written in **Rust** (`eframe`/`egui` + native Win32/DXGI APIs) for developers, creators, and power users who want a modern alternative to WizTree, WinDirStat, and BleachBit — with real-time **GPU/VRAM & Ollama telemetry**, **RAM focus trimming**, and **zero bloatware or telemetry**.
+
+<p align="center">
+  <img src="docs/screenshots/overview-dark.png" alt="DiskManagement Overview Dashboard Dark Mode showing CPU GPU VRAM RAM telemetry, drive capacity, safe reclaimable space, and folder drill-down" width="100%" />
+</p>
+
+---
+
+## Key Features
+
+### Storage Analysis & Navigation
+- **Fast Drive & Folder Scanning**: Multi-threaded NTFS scanning with realistic **0–100% progress bar**, live speed (`files/s`), and ETA estimation (`Fast Scan` or full verification scan).
+- **Interactive Folder Explorer (`Disk Usage`)**: Browse subdirectories with **Back / Forward history**, **Up / Root**, and **clickable breadcrumbs** plus instant file-type filtering and search.
+- **Growth Tracking & Space Goals**: Daily/weekly/monthly storage snapshots (`.gz`-compressed locally) to catch sudden folder growth early.
+- **Heavy Files & Duplicate Finder**: Fast size-bucket prefiltering paired with SHA-256 hash confirmation to safely locate redundant files.
+
+### Safe Developer & AI Cache Cleanup
+- **Allowlisted Cache Detection**: Identifies `uv`, `pip`, `npm`, `Cargo target`, `Gradle`, `NVIDIA DXCache`, Windows `Temp`, `HuggingFace Hub`, and `Ollama` model caches with **Safe** vs. **Review** risk classification.
+- **Recycle Bin First**: Cleanup actions send items to the Windows Recycle Bin by default via [`trash`](https://crates.io/crates/trash), with critical OS paths strictly protected in [`src/safety.rs`](src/safety.rs).
+- **Smart Clean**: One-click selection of verified safe caches and stale temp items without touching user documents or OS folders.
+
+### Live Hardware, VRAM, RAM & System Tools
+- **GPU, Dedicated VRAM & Ollama Telemetry**: Live DXGI adapter monitoring showing GPU utilization, temperature, Dedicated VRAM vs. Shared GPU Memory pressure, per-process VRAM breakdown, and local Ollama resident models (`127.0.0.1:11434`).
+- **RAM & Focus Mode**: Process grouping, physical/commit RAM breakdown, and safe working-set trimming (`EmptyWorkingSet`) to reclaim memory without killing apps.
+- **Installed Apps, Startup & Background Tasks**: Detect unused/rarely-used installed programs, manage HKCU/HKLM startup entries, and inspect running services.
+- **Locksmith & WSL2 Tools**: Identify processes locking files/folders via Windows Restart Manager and reclaim space from WSL2 virtual disks.
+- **MCP Server Mode (`--mcp`)**: Built-in Model Context Protocol (`stdio`) interface for AI coding assistants to inspect drive usage safely (read-only/guided).
+
+---
+
+## Screenshots
+
+| Live 0–100% Scan & Cleanup Progress | Folder History & Breadcrumbs (`Disk Usage`) |
+| :---: | :---: |
+| <img src="docs/screenshots/overview-progress.png" alt="Realistic 0-100% scan progress bar with ETA and active cleanup progress" /> | <img src="docs/screenshots/disk-usage.png" alt="Disk Usage explorer with Back Forward history buttons and clickable breadcrumbs" /> |
+
+| GPU, Dedicated VRAM & Process Monitor | Developer & AI Cache Cleanup |
+| :---: | :---: |
+| <img src="docs/screenshots/gpu-vram.png" alt="Live NVIDIA GPU utilization, Dedicated VRAM monitor, and Ollama model telemetry" /> | <img src="docs/screenshots/cleanup-cache.png" alt="Safe cleanup view highlighting uv, npm, NVIDIA DXCache, Cargo target, and Ollama models" /> |
+
+<details>
+<summary><strong>Preview Light Theme</strong></summary>
+<br />
+<img src="docs/screenshots/overview-light.png" alt="DiskManagement Overview Dashboard in Clean Light Theme" width="100%" />
+</details>
+
+---
+
+## Why DiskManagement vs. Alternatives?
+
+| Feature | DiskManagement | WinDirStat | WizTree | BleachBit |
+| --- | :---: | :---: | :---: | :---: |
+| **Native Rust Single `.exe` (No Installer Required)** | Yes | No | Proprietary | Python Runtime |
+| **Dark & Light Responsive Modern UI** | Yes | Legacy | Legacy | GTK |
+| **Back / Forward / Breadcrumb Navigation** | Yes | Partial | Partial | No |
+| **Developer & AI Caches (`uv`, `npm`, `Cargo`, `Ollama`, `DXCache`)** | Yes | No | No | Partial |
+| **Live GPU & Dedicated VRAM Process Monitor** | Yes | No | No | No |
+| **RAM Grouping & Focus Trimming** | Yes | No | No | No |
+| **Open-Source License** | **MIT** | GPL-2.0 | Proprietary Freeware | GPL-3.0 |
+
+---
+
+## Quick Start
+
+### Option 1: Download Prebuilt Windows Binary (Recommended)
+1. Go to the [**v0.1.0 Release page**](https://github.com/vanszas/disk-management/releases/tag/v0.1.0).
+2. Download `disk-management-v0.1.0-windows-x64.exe`.
+3. Optionally verify its checksum against `SHA256SUMS.txt` in PowerShell:
+   ```powershell
+   Get-FileHash .\disk-management-v0.1.0-windows-x64.exe -Algorithm SHA256
+   ```
+4. Double-click to run — **no installation, no telemetry, no admin rights required** for normal drive scans and user cache cleanup.
+
+> **Note on Windows SmartScreen**: Unsigned open-source binaries may trigger a first-run SmartScreen prompt until reputation builds up. You can inspect the entire Rust source code in this repository or compile from source below.
+
+### Option 2: Build from Source
+Requirements: **Rust (2024 edition)** and **Windows 10/11 SDK** (`rc.exe` is used by `build.rs` to embed [`assets/app_icon.ico`](assets/app_icon.ico)).
+
+```powershell
+git clone https://github.com/vanszas/disk-management.git
+cd disk-management
+cargo test
+cargo build --release
+.\target\release\disk-management.exe
+```
+
+### Optional CLI Flags
+- `--mcp`: Start the stdio Model Context Protocol server (`src/mcp.rs`).
+- `--visual-audit <dir>`: Capture automated responsive layout verification screenshots.
+- `--demo-screenshots <dir>`: Render sanitized sample screenshots for documentation.
+
+---
+
+## Safety, Privacy & Zero-Telemetry Guarantee
+
+- **100% Local Execution**: All scanning, hashing, snapshot compression, and hardware monitoring run strictly on your machine. No analytics, tracking SDKs, or outbound telemetry requests exist.
+- **Reversible Deletions**: Files and caches sent to cleanup use the Windows Recycle Bin by default.
+- **Strict OS Protection**: Core system paths (`Windows`, `Program Files`, boot partitions) and critical system processes are guarded in [`src/safety.rs`](src/safety.rs).
+- Read [`SECURITY.md`](SECURITY.md) for our complete security architecture and vulnerability reporting process.
+
+---
+
+## License & Legal Clarity
+
+- **License**: Released under the permissive [**MIT License**](LICENSE) (`Copyright (c) 2026 Ivan Susendra (vanszas)`). You are free to use, modify, and distribute this software (including commercially) provided the copyright notice and license disclaimer are preserved.
+- **Original Artwork**: The database application icon and all sidebar vector glyphs are 100% original procedural artwork written for DiskManagement (`src/ui/icons.rs`).
+- **Third-Party Components**: Full crate licenses and bundled UI font attributions (`Hack`, `Ubuntu-Light`) are documented transparently in [**`THIRD_PARTY_LICENSES.md`**](THIRD_PARTY_LICENSES.md).
+- **Warranty Disclaimer**: Provided **"AS IS"**, without warranty of any kind. Always review flagged `Review`-risk items (such as compiled build targets or AI model weights) before cleaning.
