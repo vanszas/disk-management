@@ -32,6 +32,7 @@ pub struct Watch {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub monitor: crate::tray::Settings,
     pub low_gib: u64,
     pub protected: Vec<PathBuf>,
     pub watch: Vec<Watch>,
@@ -40,6 +41,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            monitor: Default::default(),
             low_gib: 20,
             protected: Vec::new(),
             watch: Vec::new(),

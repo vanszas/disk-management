@@ -136,6 +136,7 @@ impl StorageView {
         &mut self,
         ui: &mut egui::Ui,
         drive: &DriveInfo,
+        drives: &[DriveInfo],
         report: Option<&ScanReport>,
         groups: &[DuplicateGroup],
         busy: bool,
@@ -214,7 +215,7 @@ impl StorageView {
                 .id_salt("storage_manage")
                 .show(ui, |ui| {
                     if page == Page::Settings {
-                        self.render_preferences(ui);
+                        self.render_preferences(ui, drives);
                     } else {
                         if self.inspection.is_some() {
                             ui.weak("Loading storage activity…");
@@ -716,7 +717,49 @@ impl StorageView {
         false
     }
 
-    fn render_preferences(&mut self, ui: &mut egui::Ui) {
+    fn render_preferences(&mut self, ui: &mut egui::Ui, drives: &[DriveInfo]) {
+        ui.heading("Background monitoring");
+        let old = self.preferences.monitor.clone();
+        let mut m = old.clone();
+        ui.checkbox(&mut m.enabled, "Enable tray monitor");
+        ui.weak("Checks RAM every minute and free disk space every 15 minutes.");
+        ui.add_enabled_ui(m.enabled, |ui| {
+            ui.checkbox(&mut m.autostart, "Start in the tray when I sign in");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut m.daily, "Daily summary");
+                if m.daily {
+                    ui.label("Local time");
+                    ui.add(egui::DragValue::new(&mut m.hour).range(0..=23).suffix(" h"));
+                    ui.add(egui::DragValue::new(&mut m.minute).range(0..=59).suffix(" min"));
+                }
+            });
+            ui.checkbox(&mut m.ram_alert, "Warn when RAM stays at or above 90% for 5 minutes");
+            ui.checkbox(&mut m.disk_alert, "Warn when free space falls below the disk threshold");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Monitored drive");
+                egui::ComboBox::from_id_salt("monitor_drive")
+                    .selected_text(format!("{}:", m.drive))
+                    .show_ui(ui, |ui| {
+                        for drive in drives {
+                            ui.selectable_value(&mut m.drive, drive.letter.clone(), format!("{}: {}", drive.letter, drive.label));
+                        }
+                    });
+            });
+        });
+        if old != m {
+            self.update_preferences(|p| p.monitor = m.clone());
+            if self.preferences.monitor == m {
+                if let Err(err) = crate::tray::apply(&m) {
+                    self.update_preferences(|p| p.monitor = old.clone());
+                    let rollback = crate::tray::apply(&self.preferences.monitor);
+                    self.flash = Some(match rollback {
+                        Ok(()) => format!("Could not apply tray settings: {err}"),
+                        Err(other) => format!("Could not apply tray settings: {err}. Recovery failed: {other}"),
+                    });
+                }
+            }
+        }
+        ui.separator();
         let mut threshold = self.preferences.low_gib;
         if ui
             .add(
@@ -728,6 +771,7 @@ impl StorageView {
             .changed()
         {
             self.update_preferences(|settings| settings.low_gib = threshold);
+            crate::tray::reload();
         }
         ui.horizontal_wrapped(|ui| {
             ui.text_edit_singleline(&mut self.protected_path);

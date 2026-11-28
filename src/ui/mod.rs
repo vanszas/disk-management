@@ -13,6 +13,7 @@ pub mod startup_view;
 mod storage_view;
 mod system_tools_view;
 pub mod theme;
+pub mod tray_popup;
 mod usage_view;
 
 use crate::models::{
@@ -161,6 +162,14 @@ pub struct DiskApp {
     app_theme: AppTheme,
     theme_applied: bool,
     overview_growth_tf: crate::scanner::growth::GrowthTimeframe,
+    update_rx: Option<Receiver<crate::updater::UpdateEvent>>,
+    update_checking: bool,
+    update_checked_startup: bool,
+    update_info: Option<crate::updater::ReleaseInfo>,
+    update_downloading: bool,
+    update_progress: Option<(u64, u64)>,
+    update_staged: Option<PathBuf>,
+    update_error: Option<String>,
     visual_audit: Option<VisualAudit>,
 }
 
@@ -172,6 +181,14 @@ struct VisualAudit {
     started_step: Option<std::time::Instant>,
     in_flight: Arc<AtomicBool>,
     done: bool,
+}
+
+impl DiskApp {
+    pub(crate) fn open_monitor_report(&mut self) {
+        self.selected_drive = format!("{}:\\", crate::storage::preferences().monitor.drive);
+        self.folder_scope = None;
+        self.active_tab = Tab::Growth;
+    }
 }
 
 impl Default for DiskApp {
@@ -245,6 +262,14 @@ impl Default for DiskApp {
             app_theme: AppTheme::dark(),
             theme_applied: false,
             overview_growth_tf: crate::scanner::growth::GrowthTimeframe::Monthly,
+            update_rx: None,
+            update_checking: false,
+            update_checked_startup: false,
+            update_info: None,
+            update_downloading: false,
+            update_progress: None,
+            update_staged: None,
+            update_error: None,
             visual_audit: None,
         }
     }
@@ -474,7 +499,7 @@ impl DiskApp {
     }
 
     fn step_visual_audit(&mut self, ctx: &egui::Context) {
-        const SHOTS: [(&str, Tab, f32, f32, ThemeMode); 12] = [
+        const SHOTS: [(&str, Tab, f32, f32, ThemeMode); 13] = [
             ("01_overview_wide_dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
             ("02_usage_wide_dark.png", Tab::Usage, 1280.0, 740.0, ThemeMode::Dark),
             ("03_junk_wide_dark.png", Tab::Junk, 1280.0, 740.0, ThemeMode::Dark),
@@ -487,6 +512,7 @@ impl DiskApp {
             ("10_usage_narrow_dark.png", Tab::Usage, 760.0, 620.0, ThemeMode::Dark),
             ("11_overview_wide_light.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Light),
             ("12_progress_wide_dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
+            ("13_settings_wide_dark.png", Tab::StorageSettings, 1280.0, 740.0, ThemeMode::Dark),
         ];
         const DEMO_SHOTS: [(&str, Tab, f32, f32, ThemeMode); 5] = [
             ("overview-dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
@@ -614,7 +640,7 @@ fn png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(!crc).to_be_bytes());
 }
 
-fn write_rgba_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Result<()> {
+pub(crate) fn write_rgba_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Result<()> {
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
 
@@ -1052,6 +1078,280 @@ impl DiskApp {
         for msg in action_msgs {
             self.handle_message(msg);
         }
+
+        let mut upd_msgs = Vec::new();
+        if let Some(ref rx) = self.update_rx {
+            while let Ok(ev) = rx.try_recv() {
+                upd_msgs.push(ev);
+            }
+        }
+        for ev in upd_msgs {
+            match ev {
+                crate::updater::UpdateEvent::CheckDone(res) => {
+                    self.update_checking = false;
+                    self.update_rx = None;
+                    match res {
+                        Ok(info) => {
+                            self.update_error = None;
+                            self.update_info = Some(info);
+                        }
+                        Err(e) => self.update_error = Some(e),
+                    }
+                }
+                crate::updater::UpdateEvent::DownloadProgress { downloaded, total } => {
+                    self.update_progress = Some((downloaded, total));
+                }
+                crate::updater::UpdateEvent::DownloadReady(path) => {
+                    self.update_downloading = false;
+                    self.update_rx = None;
+                    self.update_staged = Some(path);
+                    self.update_error = None;
+                }
+                crate::updater::UpdateEvent::DownloadFailed(e) => {
+                    self.update_downloading = false;
+                    self.update_rx = None;
+                    self.update_error = Some(e);
+                }
+            }
+        }
+    }
+
+    fn trigger_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_checking || self.update_downloading {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.update_checking = true;
+        self.update_error = None;
+        crate::updater::spawn_check(tx, ctx.clone());
+    }
+
+    fn trigger_update_download(&mut self, info: crate::updater::ReleaseInfo, ctx: &egui::Context) {
+        if self.update_checking || self.update_downloading {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.update_downloading = true;
+        self.update_staged = None;
+        self.update_progress = Some((0, info.asset_size));
+        self.update_error = None;
+        crate::updater::spawn_download(info, tx, ctx.clone());
+    }
+
+    fn render_about_and_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                theme::icon_circle(ui, 26.0, icons::NavIcon::DiskUsage, theme::accent());
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Updates & Creator")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                theme::status_badge(
+                    ui,
+                    &format!("v{}", crate::updater::CURRENT_VERSION),
+                    theme::accent(),
+                );
+                theme::status_badge(ui, "MIT", theme::text_muted());
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let check_busy = self.update_checking || self.update_downloading;
+                    if theme::toolbar_btn(
+                        ui,
+                        if self.update_checking {
+                            "Checking..."
+                        } else {
+                            "Check for Updates"
+                        },
+                        theme::BtnStyle::Ghost,
+                        !check_busy,
+                    )
+                    .clicked()
+                    {
+                        self.trigger_update_check(ctx);
+                    }
+                    if let Some(ref staged) = self.update_staged.clone() {
+                        if theme::toolbar_btn(ui, "Install & Restart", theme::BtnStyle::Safe, true)
+                            .on_hover_text("Replace current executable and relaunch DiskManagement")
+                            .clicked()
+                        {
+                            match crate::updater::apply_staged_update(staged) {
+                                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                                Err(e) => {
+                                    self.update_error = Some(format!("Could not launch updater: {e}"));
+                                }
+                            }
+                        }
+                    } else if let Some(ref info) = self.update_info.clone()
+                        && info.is_newer
+                        && info.asset_url.is_some()
+                        && theme::toolbar_btn(
+                            ui,
+                            &format!("Download & Update ({})", info.tag),
+                            theme::BtnStyle::Primary,
+                            !self.update_downloading,
+                        )
+                        .clicked()
+                    {
+                        self.trigger_update_download(info.clone(), ctx);
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Created by").size(12.0).color(theme::text_muted()));
+                ui.label(
+                    RichText::new(crate::updater::APP_AUTHOR)
+                        .size(12.5)
+                        .strong()
+                        .color(text_primary()),
+                );
+                ui.label(RichText::new("· GitHub:").size(12.0).color(theme::text_muted()));
+                let profile = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new("github.com/vanszas")
+                                .size(12.0)
+                                .strong()
+                                .color(theme::accent()),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text(crate::updater::GITHUB_PROFILE_URL);
+                if profile.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if profile.clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(crate::updater::GITHUB_PROFILE_URL));
+                }
+
+                let repo = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new("Repository ↗")
+                                .size(12.0)
+                                .color(theme::accent()),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text(crate::updater::GITHUB_REPO_URL);
+                if repo.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if repo.clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(crate::updater::GITHUB_REPO_URL));
+                }
+
+                let rel_url = self
+                    .update_info
+                    .as_ref()
+                    .map(|r| r.html_url.as_str())
+                    .unwrap_or(crate::updater::GITHUB_RELEASES_URL);
+                let rel_link = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new("Releases ↗")
+                                .size(12.0)
+                                .color(theme::text_muted()),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text(rel_url);
+                if rel_link.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if rel_link.clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(rel_url));
+                }
+            });
+
+            if self.update_downloading {
+                let (done, total) = self.update_progress.unwrap_or((0, 0));
+                let pct = if total > 0 {
+                    ((done as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+                } else {
+                    0
+                };
+                let detail = if total > 0 {
+                    format!("{} / {}", format_bytes(done), format_bytes(total))
+                } else {
+                    format!("{}...", format_bytes(done))
+                };
+                ui.add_space(6.0);
+                theme::loading_bar(ui, pct, "Downloading update", Some(&detail));
+            } else if let Some(ref staged) = self.update_staged {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Verified SHA-256 & PE signature ready: {}",
+                        staged.file_name().unwrap_or_default().to_string_lossy()
+                    ))
+                    .size(11.5)
+                    .color(status_safe()),
+                );
+            } else if let Some(ref err) = self.update_error {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("Update check: {err}")).size(11.5).color(status_warn()));
+            } else if let Some(ref info) = self.update_info {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if info.is_newer {
+                        theme::status_badge(
+                            ui,
+                            &format!("New {} available", info.tag),
+                            status_safe(),
+                        );
+                        ui.label(
+                            RichText::new(format!("{} · {}", info.name, info.published_at))
+                                .size(11.5)
+                                .color(text_primary()),
+                        );
+                        if info.asset_size > 0 {
+                            ui.label(
+                                RichText::new(format!("· {}", format_bytes(info.asset_size)))
+                                    .size(11.5)
+                                    .color(theme::text_muted()),
+                            );
+                        }
+                    } else {
+                        theme::status_badge(
+                            ui,
+                            &format!("Up to date ({})", info.tag),
+                            theme::accent(),
+                        );
+                        ui.label(
+                            RichText::new(format!("Latest release on GitHub: {}", info.published_at))
+                                .size(11.5)
+                                .color(theme::text_muted()),
+                        );
+                    }
+                });
+                if info.is_newer && !info.body.trim().is_empty() {
+                    let preview: String = info
+                        .body
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    if !preview.is_empty() {
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(theme::truncate_middle(&preview, 140))
+                                .size(11.0)
+                                .color(theme::text_muted()),
+                        );
+                    }
+                }
+            }
+        });
     }
 
     fn navigation(&mut self, ui: &mut egui::Ui, wide: bool) {
@@ -1099,6 +1399,19 @@ impl DiskApp {
                                     ThemeMode::Light => AppTheme::dark(),
                                 };
                                 apply_app_theme(ui.ctx(), &self.app_theme);
+                            }
+                            ui.add_space(6.0);
+                            if icons::nav_rail_icon(
+                                ui,
+                                false,
+                                icons::NavIcon::Growth,
+                                "Created by vanszas · github.com/vanszas/disk-management",
+                            )
+                            .clicked()
+                            {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                    crate::updater::GITHUB_REPO_URL,
+                                ));
                             }
                         });
                         return;
@@ -1180,6 +1493,65 @@ impl DiskApp {
                         };
                         apply_app_theme(ui.ctx(), &self.app_theme);
                     }
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("by {}", crate::updater::APP_AUTHOR))
+                                .size(11.0)
+                                .strong()
+                                .color(theme::text_muted()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("v{}", crate::updater::CURRENT_VERSION))
+                                    .size(10.5)
+                                    .color(text_dim()),
+                            );
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        let gh = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new("github.com/vanszas ↗")
+                                        .size(10.5)
+                                        .color(theme::accent()),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text(crate::updater::GITHUB_REPO_URL);
+                        if gh.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if gh.clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                crate::updater::GITHUB_REPO_URL,
+                            ));
+                        }
+                    });
+                    if let Some(ref info) = self.update_info
+                        && info.is_newer
+                    {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(6.0);
+                            if theme::toolbar_btn(
+                                ui,
+                                &format!("Update {}", info.tag),
+                                theme::BtnStyle::Accent,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                self.active_tab = Tab::StorageSettings;
+                            }
+                        });
+                    }
                 });
             return;
         }
@@ -1230,6 +1602,7 @@ impl DiskApp {
 
 impl eframe::App for DiskApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.scanning && crate::tray::report_requested() { self.open_monitor_report(); }
         self.render(ui);
     }
 }
@@ -1249,6 +1622,14 @@ impl DiskApp {
         }
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let demo_mode = self.visual_audit.as_ref().is_some_and(|a| a.demo_mode);
+        if self.visual_audit.is_none()
+            && !self.update_checked_startup
+            && !self.update_checking
+            && !self.update_downloading
+        {
+            self.update_checked_startup = true;
+            self.trigger_update_check(&ctx);
+        }
         self.performance.tick(
             &ctx,
             !demo_mode && !minimized && self.active_tab == Tab::Performance,
@@ -1392,6 +1773,20 @@ impl DiskApp {
                         ui.label(theme::truncate_middle(&label, 24)).on_hover_text(folder.display().to_string());
                     }
                     }));
+                    if let Some(ref info) = app.update_info
+                        && info.is_newer
+                        && !app.scanning
+                        && theme::toolbar_btn(
+                            ui,
+                            &format!("Update {}", info.tag),
+                            theme::BtnStyle::Accent,
+                            true,
+                        )
+                        .on_hover_text("Download and install latest release from GitHub")
+                        .clicked()
+                    {
+                        app.active_tab = Tab::StorageSettings;
+                    }
                 };
 
                 if !wide {
@@ -1714,6 +2109,10 @@ impl DiskApp {
                         });
                     }
                     Tab::SpaceGoal | Tab::StorageHistory | Tab::StorageSettings => {
+                        if self.active_tab == Tab::StorageSettings {
+                            self.render_about_and_updates(ui, &ctx);
+                            ui.add_space(8.0);
+                        }
                         if let Some(drive) = self.drives.iter().find(|drive| self.selected_drive.get(..1) == Some(drive.letter.as_str())) {
                             let page = match self.active_tab {
                                 Tab::StorageHistory => storage_view::Page::History,
@@ -1721,7 +2120,7 @@ impl DiskApp {
                                 _ => storage_view::Page::Goal,
                             };
                             let scan_label = self.scan_label();
-                            let requested = self.storage_view.render(ui, drive, self.report.as_ref(), &self.duplicates_groups,
+                            let requested = self.storage_view.render(ui, drive, &self.drives, self.report.as_ref(), &self.duplicates_groups,
                                 self.action_busy || self.scanning, &self.action_tx, &mut started_msg, page,
                                 scan_label, !self.audit_loading && !self.scanning);
                             match requested {
@@ -1939,6 +2338,7 @@ mod layout_tests {
     #[test]
     fn primary_pages_render_at_supported_sizes_and_scaling() {
         let mut app = DiskApp::default();
+        app.update_checked_startup = true;
         for native_scale in [1.0, 1.5] {
             for physical_width in [640.0, 840.0, 1280.0] {
                 let ctx = egui::Context::default();
@@ -1949,6 +2349,7 @@ mod layout_tests {
                     Tab::Growth,
                     Tab::Performance,
                     Tab::SystemTools,
+                    Tab::StorageSettings,
                 ] {
                     app.active_tab = tab;
                     let mut input = egui::RawInput {

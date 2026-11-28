@@ -276,6 +276,12 @@ impl GrowthView {
             None => return false,
         };
         let default_report = &history.reports[self.period];
+        if default_report.latest < chrono::Local::now().date_naive() {
+            ui.label(format!("Latest file scan: {}", default_report.latest));
+            if ui.add_enabled(scan_enabled, egui::Button::new("Scan to find what changed")).clicked() {
+                return true;
+            }
+        }
         let days = growth::PERIODS[self.period].0;
         let scan_kind = if history.source_fast {
             "Fast scan"
