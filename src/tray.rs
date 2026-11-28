@@ -66,7 +66,11 @@ const CLASS: windows_sys::core::PCWSTR = windows_sys::w!("DiskManagement.TrayMon
 const CALLBACK: u32 = WM_APP + 1;
 const EVENT: u32 = WM_APP + 2;
 const RELOAD: u32 = WM_APP + 3;
+const TASKBAR_READY: u32 = WM_APP + 4;
 const QUIT: u32 = WM_APP + 5;
+const REPAIR_ICON: u32 = WM_APP + 6;
+const SAMPLE_TIMER: usize = 1;
+const ICON_RETRY_TIMER: usize = 2;
 pub const POPUP_TITLE: &str = "DiskManagement Quick Monitor";
 fn window() -> HWND {
     let title = wide(&storage::data_dir().to_string_lossy());
@@ -80,6 +84,31 @@ pub fn start() -> io::Result<()> {
     }
     Ok(())
 }
+pub fn repair_icon() -> io::Result<()> {
+    let hwnd = window();
+    if hwnd.is_null() {
+        return start();
+    }
+    if unsafe { PostMessageW(hwnd, REPAIR_ICON, 0, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub fn icon_registered() -> bool {
+    let hwnd = window();
+    if hwnd.is_null() {
+        return false;
+    }
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    unsafe { Shell_NotifyIconGetRect(&id, &mut RECT::default()) == 0 }
+}
+
 pub fn apply(m: &Settings) -> io::Result<()> {
     use winreg::{RegKey, enums::*};
     let key = RegKey::predef(HKEY_CURRENT_USER)
@@ -122,7 +151,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         .get_or_init(|| unsafe { RegisterWindowMessageW(windows_sys::w!("TaskbarCreated")) });
     if explorer != 0 && msg == explorer {
         unsafe {
-            PostMessageW(h, WM_APP + 4, 0, 0);
+            PostMessageW(h, TASKBAR_READY, 0, 0);
         }
         return 0;
     }
@@ -141,9 +170,15 @@ fn show(n: &mut NOTIFYICONDATAW, title: &str, body: &str) -> bool {
     fill(&mut n.szInfo, body);
     unsafe { Shell_NotifyIconW(NIM_MODIFY, n) != 0 }
 }
-fn add_icon(n: &mut NOTIFYICONDATAW) -> bool {
+fn ensure_icon(n: &mut NOTIFYICONDATAW) {
     n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
-    unsafe { Shell_NotifyIconW(NIM_ADD, n) != 0 }
+    unsafe {
+        if Shell_NotifyIconW(NIM_MODIFY, n) != 0 || Shell_NotifyIconW(NIM_ADD, n) != 0 {
+            KillTimer(n.hWnd, ICON_RETRY_TIMER);
+        } else {
+            SetTimer(n.hWnd, ICON_RETRY_TIMER, 2_000, None);
+        }
+    }
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -266,7 +301,8 @@ impl Samples {
             let auto_cfg = p.auto_clean.clone();
             std::thread::spawn(move || {
                 let spikes = if need_bloat_check {
-                    let mut tr = crate::scanner::growth::trends(&drive_root, true).unwrap_or_default();
+                    let mut tr =
+                        crate::scanner::growth::trends(&drive_root, true).unwrap_or_default();
                     if tr.latest.is_none() {
                         tr = crate::scanner::growth::trends(&drive_root, false).unwrap_or_default();
                     }
@@ -664,11 +700,11 @@ pub fn run() -> io::Result<()> {
         };
         fill(&mut n.szTip, "DiskManagement · Background monitor");
 
-        let mut registered = add_icon(&mut n);
-        if SetTimer(hwnd, 1, 60_000, None) == 0 {
+        ensure_icon(&mut n);
+        if SetTimer(hwnd, SAMPLE_TIMER, 60_000, None) == 0 {
             return Err(io::Error::last_os_error());
         }
-        PostMessageW(hwnd, WM_TIMER, 1, 0);
+        PostMessageW(hwnd, WM_TIMER, SAMPLE_TIMER, 0);
         let path = dir.join("monitor-history.json");
         let mut history: History = fs::read(&path)
             .ok()
@@ -700,10 +736,10 @@ pub fn run() -> io::Result<()> {
                     close_popup();
                     break;
                 }
-                WM_TIMER => {
-                    if !registered {
-                        registered = add_icon(&mut n);
-                    }
+                TASKBAR_READY | REPAIR_ICON => ensure_icon(&mut n),
+                WM_TIMER if msg.wParam == ICON_RETRY_TIMER => ensure_icon(&mut n),
+                WM_TIMER if msg.wParam == SAMPLE_TIMER => {
+                    ensure_icon(&mut n);
                     if now >= paused_until {
                         samples.tick(&mut prefs, &mut history, &mut n);
                         let bytes = serde_json::to_vec(&history)?;
@@ -749,9 +785,6 @@ pub fn run() -> io::Result<()> {
                     DispatchMessageW(&msg);
                 }
             }
-            if msg.message == WM_APP + 4 {
-                registered = add_icon(&mut n);
-            }
         }
         Shell_NotifyIconW(NIM_DELETE, &n);
         DestroyWindow(hwnd);
@@ -788,7 +821,8 @@ mod tests {
         assert!(x >= 8.0 && x + 410.0 <= 1912.0);
         assert!(y >= 8.0 && y + 520.0 <= 1024.0);
 
-        let (x2, y2) = compute_popup_position((2600, 1520), (0, 0, 2880, 1548), 1.5, (410.0, 520.0));
+        let (x2, y2) =
+            compute_popup_position((2600, 1520), (0, 0, 2880, 1548), 1.5, (410.0, 520.0));
         assert!(x2 >= 8.0 && x2 + 410.0 <= 1912.0);
         assert!(y2 >= 8.0 && y2 + 520.0 <= 1024.0);
 

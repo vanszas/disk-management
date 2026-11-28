@@ -1271,6 +1271,10 @@ impl DiskApp {
                     ctx.open_url(egui::OpenUrl::new_tab(crate::updater::GITHUB_REPO_URL));
                 }
 
+                ui.hyperlink_to(
+                    "Changelog",
+                    "https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md",
+                );
                 let rel_url = self
                     .update_info
                     .as_ref()

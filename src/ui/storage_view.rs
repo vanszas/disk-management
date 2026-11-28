@@ -727,6 +727,23 @@ impl StorageView {
         let mut m = old.clone();
         ui.checkbox(&mut m.enabled, "Enable tray monitor");
         ui.weak("Checks RAM every minute and free disk space every 15 minutes.");
+        ui.horizontal_wrapped(|ui| {
+            if m.enabled {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                if crate::tray::icon_registered() {
+                    ui.label("Tray icon registered. Check the hidden-icons arrow (^) near the clock.");
+                } else {
+                    ui.label("Windows has not confirmed the tray icon yet.");
+                }
+                if ui.button("Retry tray icon").clicked() {
+                    self.flash = crate::tray::repair_icon()
+                        .err()
+                        .map(|err| format!("Could not retry the tray icon: {err}"));
+                }
+            } else {
+                ui.weak("Turn on the tray monitor to show the icon.");
+            }
+        });
         ui.add_enabled_ui(m.enabled, |ui| {
             ui.checkbox(&mut m.autostart, "Start in the tray when I sign in");
             ui.horizontal_wrapped(|ui| {

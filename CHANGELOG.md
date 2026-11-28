@@ -1,6 +1,20 @@
 # Changelog
 
-All notable changes to **DiskManagement** are documented in this file.
+This file explains what changed in each DiskManagement update and what you may need to do.
+
+For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
+
+## [Unreleased]
+
+### Fixed
+- The tray monitor retries every two seconds while Windows is getting the notification area ready. It restores its icon if Windows Explorer restarts.
+- **Settings → Background monitoring** shows whether Windows registered the icon and offers **Retry tray icon**. If the icon is registered, check the hidden-icons arrow near the clock.
+
+### Changed
+- The app links directly to this changelog. GitHub releases use the matching version's notes from this file.
+
+### What you need to do
+- Turn on **Enable tray monitor** to show the icon. Turn on **Start in the tray when I sign in** if you want it after signing in to Windows.
 
 ## [0.3.0] - 2026-11-28
 

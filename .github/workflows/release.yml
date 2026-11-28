@@ -56,6 +56,13 @@ jobs:
             throw "Invalid release tag '$tag' (expected format like v0.2.0)"
           }
 
+          $version = [regex]::Escape($tag.Substring(1))
+          $changelog = Get-Content -Path "CHANGELOG.md" -Raw
+          $notes = [regex]::Match($changelog, "(?ms)^## \[$version\][^\r\n]*\r?\n(.*?)(?=^## |\z)")
+          if (-not $notes.Success -or -not $notes.Groups[1].Value.Trim()) {
+            throw "Add user-facing notes for $tag to CHANGELOG.md before publishing."
+          }
+
           $builtExe = "target/x86_64-pc-windows-msvc/release/disk-management.exe"
           if (-not (Test-Path $builtExe)) {
             throw "Release binary missing at $builtExe"
@@ -72,6 +79,7 @@ jobs:
           $sumsPath = Join-Path (Resolve-Path $distDir).Path "SHA256SUMS.txt"
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           [System.IO.File]::WriteAllText($sumsPath, "$hash  $assetName`n", $utf8NoBom)
+          Set-Content -Path (Join-Path $distDir "release-notes.md") -Value $notes.Groups[1].Value.Trim() -Encoding utf8
 
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "asset_name=$assetName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -81,7 +89,7 @@ jobs:
         with:
           tag_name: ${{ steps.stage.outputs.tag }}
           name: DiskManagement ${{ steps.stage.outputs.tag }}
-          generate_release_notes: true
+          body_path: dist/release-notes.md
           files: |
             dist/${{ steps.stage.outputs.asset_name }}
             dist/SHA256SUMS.txt
