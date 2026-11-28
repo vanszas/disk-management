@@ -1,10 +1,10 @@
 use crate::actions::{open_in_explorer, spawn_junk_cleanup};
 use crate::models::{JunkItem, JunkRisk, ScanMessage, format_bytes};
 use crate::ui::theme::{
-    BtnStyle, row_btn, row_even, row_odd, status_dot, status_warn, table_cell,
+    BtnStyle, animated_focus_row, row_btn, row_even, row_odd, status_dot, status_warn, table_cell,
     table_header_frame, text_dim, text_muted, text_primary, toolbar_btn, truncate_middle,
 };
-use egui::{Margin, RichText, ScrollArea};
+use egui::{RichText, ScrollArea};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
@@ -286,7 +286,7 @@ pub fn render_junk_view(
     ScrollArea::vertical()
         .id_salt("junk_table_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 32.0, indices.len(), |ui, range| {
+        .show_rows(ui, 36.0, indices.len(), |ui, range| {
             let max_chars = ((name_w / 7.2) as usize).max(18);
             for row_i in range {
                 let idx = indices[row_i];
@@ -299,86 +299,86 @@ pub fn render_junk_view(
                 let category = items[idx].category.clone();
                 let desc = items[idx].description.clone();
                 let full_path = path_clone.display().to_string();
+                let base_fill = if row_i % 2 == 0 { row_even() } else { row_odd() };
+                let row_id = ui.make_persistent_id(("junk_focus_row", &path_clone));
 
-                egui::Frame::new()
-                    .fill(if row_i % 2 == 0 { row_even() } else { row_odd() })
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            table_cell(ui, check_w, 24.0, false, |ui| {
-                                ui.checkbox(&mut items[idx].selected, "");
-                            });
+                animated_focus_row(ui, row_id, base_fill, false, |ui, _t| {
+                    ui.horizontal(|ui| {
+                        table_cell(ui, check_w, 24.0, false, |ui| {
+                            ui.checkbox(&mut items[idx].selected, "");
+                        });
 
-                            table_cell(ui, name_w, 24.0, false, |ui| {
-                                status_dot(
-                                    ui,
-                                    match risk {
-                                        JunkRisk::Safe => crate::ui::theme::status_safe(),
-                                        JunkRisk::Review => status_warn(),
-                                    },
-                                );
-                                let combined = format!("{name} — {full_path}");
-                                ui.label(
-                                    RichText::new(truncate_middle(&combined, max_chars))
-                                        .size(12.0)
-                                        .color(text_primary()),
-                                )
-                                .on_hover_text(format!("{name}\n{desc}\n{full_path}"));
-                            });
+                        table_cell(ui, name_w, 24.0, false, |ui| {
+                            status_dot(
+                                ui,
+                                match risk {
+                                    JunkRisk::Safe => crate::ui::theme::status_safe(),
+                                    JunkRisk::Review => status_warn(),
+                                },
+                            );
+                            let combined = format!("{name} — {full_path}");
+                            ui.label(
+                                RichText::new(truncate_middle(&combined, max_chars))
+                                    .size(12.0)
+                                    .color(text_primary()),
+                            )
+                            .on_hover_text(format!("{name}\n{desc}\n{full_path}"));
+                        });
 
-                            table_cell(ui, cat_w, 24.0, false, |ui| {
-                                ui.label(RichText::new(&category).size(11.5).color(text_muted()));
-                            });
+                        table_cell(ui, cat_w, 24.0, false, |ui| {
+                            ui.label(RichText::new(&category).size(11.5).color(text_muted()));
+                        });
 
-                            table_cell(ui, files_w, 24.0, true, |ui| {
-                                ui.label(
-                                    RichText::new(file_count.to_string())
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(text_dim()),
-                                );
-                            });
+                        table_cell(ui, files_w, 24.0, true, |ui| {
+                            ui.label(
+                                RichText::new(file_count.to_string())
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(text_dim()),
+                            );
+                        });
 
-                            table_cell(ui, size_w, 24.0, true, |ui| {
-                                ui.label(
-                                    RichText::new(format_bytes(size_bytes))
-                                        .size(12.0)
-                                        .monospace()
-                                        .color(text_primary()),
-                                );
-                            });
+                        table_cell(ui, size_w, 24.0, true, |ui| {
+                            ui.label(
+                                RichText::new(format_bytes(size_bytes))
+                                    .size(12.0)
+                                    .monospace()
+                                    .color(text_primary()),
+                            );
+                        });
 
-                            table_cell(ui, act_w, 24.0, true, |ui| {
-                                if state.pending_row_clean.as_ref() == Some(&path_clone) {
-                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
-                                        state.pending_row_clean = None;
-                                    }
-                                    if row_btn(ui, "Confirm", BtnStyle::Safe, !action_busy).clicked()
-                                    {
-                                        *on_action_started = Some(format!("Cleaning {name}..."));
-                                        spawn_junk_cleanup(
-                                            vec![(path_clone.clone(), is_dev_bloat, size_bytes)],
-                                            action_tx.clone(),
-                                            ui.ctx().clone(),
-                                        );
-                                        state.pending_row_clean = None;
-                                    }
+                        table_cell(ui, act_w, 24.0, true, |ui| {
+                            if state.pending_row_clean.as_ref() == Some(&path_clone) {
+                                if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
+                                    state.pending_row_clean = None;
+                                }
+                                if row_btn(ui, "Confirm", BtnStyle::Safe, !action_busy).clicked()
+                                {
+                                    *on_action_started = Some(format!("Cleaning {name}..."));
+                                    spawn_junk_cleanup(
+                                        vec![(path_clone.clone(), is_dev_bloat, size_bytes)],
+                                        action_tx.clone(),
+                                        ui.ctx().clone(),
+                                    );
+                                    state.pending_row_clean = None;
+                                }
+                            } else {
+                                let clean_style = if risk == JunkRisk::Safe {
+                                    BtnStyle::Safe
                                 } else {
-                                    let clean_style = if risk == JunkRisk::Safe {
-                                        BtnStyle::Safe
-                                    } else {
-                                        BtnStyle::Danger
-                                    };
-                                    if row_btn(ui, "Clean", clean_style, !action_busy).clicked() {
-                                        state.pending_row_clean = Some(path_clone.clone());
-                                    }
+                                    BtnStyle::Danger
+                                };
+                                if row_btn(ui, "Clean", clean_style, !action_busy).clicked() {
+                                    state.pending_row_clean = Some(path_clone.clone());
                                 }
-                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
-                                    open_in_explorer(&path_clone);
-                                }
-                            });
+                            }
+                            if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
+                                open_in_explorer(&path_clone);
+                            }
                         });
                     });
+                });
+                ui.add_space(2.0);
             }
         });
 }

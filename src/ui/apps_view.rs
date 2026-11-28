@@ -1,11 +1,11 @@
 use crate::actions::{open_in_explorer, spawn_refresh_apps, spawn_uninstall_app};
 use crate::models::{format_bytes, InstalledApp, ScanMessage, UsageStatus};
 use crate::ui::theme::{
-    BtnStyle, row_btn, row_even, row_odd, status_badge, status_crit, status_dot, status_safe,
-    status_warn, table_cell, table_header_frame, text_dim, text_muted, text_primary,
-    truncate_middle,
+    BtnStyle, animated_focus_row, row_btn, row_even, row_odd, status_badge, status_crit,
+    status_dot, status_safe, status_warn, table_cell, table_header_frame, text_dim, text_muted,
+    text_primary, truncate_middle,
 };
-use egui::{Margin, RichText, ScrollArea};
+use egui::{RichText, ScrollArea};
 use std::sync::mpsc::Sender;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +172,7 @@ pub fn render_apps_view(
     ScrollArea::vertical()
         .id_salt("apps_table_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 30.0, indices.len(), |ui, range| {
+        .show_rows(ui, 36.0, indices.len(), |ui, range| {
             let max_name_chars = ((name_w / 7.2) as usize).max(16);
             let max_pub_chars = ((pub_w / 7.0) as usize).max(12);
             let max_usage_chars = ((usage_w / 6.8) as usize).max(16);
@@ -187,122 +187,121 @@ pub fn render_apps_view(
                 };
                 let app_key = format!("{}|{}", app.name, app.version);
 
-                egui::Frame::new()
-                    .fill(if row_i % 2 == 0 { row_even() } else { row_odd() })
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            table_cell(ui, name_w, 20.0, false, |ui| {
-                                status_dot(ui, status_color);
-                                let title = if app.version.is_empty() {
-                                    app.name.clone()
-                                } else {
-                                    format!("{} (v{})", app.name, app.version)
-                                };
-                                ui.label(
-                                    RichText::new(truncate_middle(&title, max_name_chars))
-                                        .size(12.0)
-                                        .color(text_primary()),
-                                )
-                                .on_hover_text(title);
-                            });
-
-                            let pub_text = if app.publisher.is_empty() {
-                                "—"
+                let base_fill = if row_i % 2 == 0 { row_even() } else { row_odd() };
+                let row_id = ui.make_persistent_id(("apps_focus_row", &app_key));
+                animated_focus_row(ui, row_id, base_fill, false, |ui, _t| {
+                    ui.horizontal(|ui| {
+                        table_cell(ui, name_w, 24.0, false, |ui| {
+                            status_dot(ui, status_color);
+                            let title = if app.version.is_empty() {
+                                app.name.clone()
                             } else {
-                                &app.publisher
+                                format!("{} (v{})", app.name, app.version)
                             };
-                            table_cell(ui, pub_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(truncate_middle(pub_text, max_pub_chars))
-                                        .size(11.5)
-                                        .color(text_muted()),
-                                )
-                                .on_hover_text(pub_text);
-                            });
+                            ui.label(
+                                RichText::new(truncate_middle(&title, max_name_chars))
+                                    .size(12.0)
+                                    .color(text_primary()),
+                            )
+                            .on_hover_text(title);
+                        });
 
-                            let mut act_parts = vec![app.status.label().to_string()];
-                            if app.run_count > 0 {
-                                act_parts.push(format!("{}x", app.run_count));
-                            }
-                            if let Some(lu) = app.last_used {
-                                act_parts.push(lu.format("%Y-%m-%d").to_string());
-                            }
+                        let pub_text = if app.publisher.is_empty() {
+                            "—"
+                        } else {
+                            &app.publisher
+                        };
+                        table_cell(ui, pub_w, 24.0, false, |ui| {
+                            ui.label(
+                                RichText::new(truncate_middle(pub_text, max_pub_chars))
+                                    .size(11.5)
+                                    .color(text_muted()),
+                            )
+                            .on_hover_text(pub_text);
+                        });
+
+                        let mut act_parts = vec![app.status.label().to_string()];
+                        if app.run_count > 0 {
+                            act_parts.push(format!("{}x", app.run_count));
+                        }
+                        if let Some(lu) = app.last_used {
+                            act_parts.push(lu.format("%Y-%m-%d").to_string());
+                        }
+                        if let Some(ref reason) = app.protected_reason {
+                            act_parts.push(reason.clone());
+                        }
+                        let act_text = act_parts.join(" · ");
+                        table_cell(ui, usage_w, 24.0, false, |ui| {
+                            ui.label(
+                                RichText::new(truncate_middle(&act_text, max_usage_chars))
+                                    .size(11.5)
+                                    .color(if app.protected_reason.is_some() {
+                                        status_warn()
+                                    } else {
+                                        text_muted()
+                                    }),
+                            )
+                            .on_hover_text(format!("{act_text}\nSource: {}", app.usage_source));
+                        });
+
+                        let size_text = if app.estimated_size_bytes > 0 {
+                            format_bytes(app.estimated_size_bytes)
+                        } else {
+                            "—".to_string()
+                        };
+                        table_cell(ui, size_w, 24.0, true, |ui| {
+                            ui.label(
+                                RichText::new(size_text)
+                                    .size(12.0)
+                                    .monospace()
+                                    .color(text_primary()),
+                            );
+                        });
+
+                        table_cell(ui, act_w, 24.0, true, |ui| {
                             if let Some(ref reason) = app.protected_reason {
-                                act_parts.push(reason.clone());
-                            }
-                            let act_text = act_parts.join(" · ");
-                            table_cell(ui, usage_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(truncate_middle(&act_text, max_usage_chars))
-                                        .size(11.5)
-                                        .color(if app.protected_reason.is_some() {
-                                            status_warn()
-                                        } else {
-                                            text_muted()
-                                        }),
-                                )
-                                .on_hover_text(format!("{act_text}\nSource: {}", app.usage_source));
-                            });
-
-                            let size_text = if app.estimated_size_bytes > 0 {
-                                format_bytes(app.estimated_size_bytes)
-                            } else {
-                                "—".to_string()
-                            };
-                            table_cell(ui, size_w, 20.0, true, |ui| {
-                                ui.label(
-                                    RichText::new(size_text)
-                                        .size(12.0)
-                                        .monospace()
-                                        .color(text_primary()),
-                                );
-                            });
-
-                            table_cell(ui, act_w, 24.0, true, |ui| {
-                                if let Some(ref reason) = app.protected_reason {
-                                    status_badge(ui, "Protected", text_dim())
-                                        .on_hover_text(reason);
-                                } else if let Some(ref cmd) = app.uninstall_string {
-                                    if state.pending_uninstall.as_ref() == Some(&app_key) {
-                                        if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
-                                            state.pending_uninstall = None;
-                                        }
-                                        if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
-                                            .clicked()
-                                        {
-                                            *on_action_started = Some(format!(
-                                                "Running uninstaller for {}...",
-                                                app.name
-                                            ));
-                                            spawn_uninstall_app(
-                                                app.name.clone(),
-                                                cmd.clone(),
-                                                action_tx.clone(),
-                                                ui.ctx().clone(),
-                                            );
-                                            state.pending_uninstall = None;
-                                        }
-                                    } else if row_btn(
-                                        ui,
-                                        "Uninstall",
-                                        BtnStyle::Danger,
-                                        !action_busy,
-                                    )
-                                    .clicked()
+                                status_badge(ui, "Protected", text_dim()).on_hover_text(reason);
+                            } else if let Some(ref cmd) = app.uninstall_string {
+                                if state.pending_uninstall.as_ref() == Some(&app_key) {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
+                                        state.pending_uninstall = None;
+                                    }
+                                    if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
+                                        .clicked()
                                     {
-                                        state.pending_uninstall = Some(app_key);
+                                        *on_action_started = Some(format!(
+                                            "Running uninstaller for {}...",
+                                            app.name
+                                        ));
+                                        spawn_uninstall_app(
+                                            app.name.clone(),
+                                            cmd.clone(),
+                                            action_tx.clone(),
+                                            ui.ctx().clone(),
+                                        );
+                                        state.pending_uninstall = None;
                                     }
+                                } else if row_btn(
+                                    ui,
+                                    "Uninstall",
+                                    BtnStyle::Danger,
+                                    !action_busy,
+                                )
+                                .clicked()
+                                {
+                                    state.pending_uninstall = Some(app_key);
                                 }
+                            }
 
-                                if let Some(ref loc) = app.install_location {
-                                    if row_btn(ui, "Folder", BtnStyle::Secondary, true).clicked() {
-                                        open_in_explorer(loc);
-                                    }
-                                }
-                            });
+                            if let Some(ref loc) = app.install_location
+                                && row_btn(ui, "Folder", BtnStyle::Secondary, true).clicked()
+                            {
+                                open_in_explorer(loc);
+                            }
                         });
                     });
+                });
+                ui.add_space(2.0);
             }
         });
 }

@@ -2,6 +2,17 @@ use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, Style, 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
+static FOCUS_BAR_ENABLED: AtomicBool = AtomicBool::new(true);
+
+#[inline]
+pub fn focus_bar_enabled() -> bool {
+    FOCUS_BAR_ENABLED.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn set_focus_bar_enabled(enabled: bool) {
+    FOCUS_BAR_ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -657,6 +668,204 @@ pub fn donut_gauge(
         egui::FontId::proportional((diameter * 0.21).clamp(11.0, 14.0)),
         c.foreground,
     );
+}
+
+pub fn focus_bar_toggle(ui: &mut egui::Ui) {
+    let on = focus_bar_enabled();
+    let label = if on { "Focus Bar: On" } else { "Focus Bar: Off" };
+    let style = if on { BtnStyle::Accent } else { BtnStyle::Ghost };
+    if toolbar_btn(ui, label, style, true)
+        .on_hover_text("Highlight the hovered row end-to-end with an animated focus bar")
+        .clicked()
+    {
+        set_focus_bar_enabled(!on);
+    }
+}
+
+pub fn focus_bar_hud(
+    ui: &mut egui::Ui,
+    hovered_target: Option<(&str, &str, &str, bool)>,
+) {
+    let c = colors();
+    let acc = accent();
+    let (fill, stroke) = if hovered_target.is_some() {
+        (
+            accent_subtle(),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 145)),
+        )
+    } else {
+        (c.surface, Stroke::new(1.0, c.border))
+    };
+
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some((name, size_str, full_path, is_folder)) = hovered_target {
+                ui.horizontal(|ui| {
+                    status_dot(ui, acc);
+                    ui.label(
+                        RichText::new("Focus ›")
+                            .size(11.5)
+                            .strong()
+                            .color(acc),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(name)
+                                .size(12.0)
+                                .strong()
+                                .color(c.foreground),
+                        )
+                        .truncate(),
+                    );
+                    ui.label(
+                        RichText::new(format!("· {size_str}"))
+                            .size(11.5)
+                            .strong()
+                            .monospace()
+                            .color(acc),
+                    );
+                    let cue = if is_folder {
+                        "Click to Drill · Scan live"
+                    } else {
+                        "Open in Explorer"
+                    };
+                    let right_reserve = if ui.available_width() > 360.0 { 165.0 } else { 10.0 };
+                    let path_w = (ui.available_width() - right_reserve).max(0.0);
+                    if path_w > 70.0 {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(path_w, 16.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_max_width(path_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("· {}", truncate_middle(full_path, 58)))
+                                            .size(11.0)
+                                            .color(c.muted_foreground),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(full_path);
+                            },
+                        );
+                    }
+                    if ui.available_width() >= 130.0 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(cue).size(11.0).color(c.muted_foreground));
+                        });
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    status_dot(ui, c.dim_foreground);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Focus Bar active · Hover any row to highlight & track its actions across wide screens",
+                            )
+                            .size(11.5)
+                            .color(c.muted_foreground),
+                        )
+                        .truncate(),
+                    );
+                });
+            }
+        });
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp_u8 = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        lerp_u8(a.r(), b.r()),
+        lerp_u8(a.g(), b.g()),
+        lerp_u8(a.b(), b.b()),
+        lerp_u8(a.a(), b.a()),
+    )
+}
+
+pub fn animated_focus_row(
+    ui: &mut egui::Ui,
+    row_id: egui::Id,
+    base_fill: Color32,
+    force_hover: bool,
+    add_contents: impl FnOnce(&mut egui::Ui, f32),
+) -> (egui::Response, bool) {
+    let prev_rect = ui.ctx().data_mut(|d| d.get_temp::<Rect>(row_id));
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let hovered = force_hover
+        || prev_rect.is_some_and(|r| pointer_pos.is_some_and(|p| r.intersect(ui.clip_rect()).contains(p)));
+    let focus_on = focus_bar_enabled();
+    let t = if force_hover {
+        1.0
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(row_id.with("focus_t"), hovered, 0.14)
+    };
+
+    let c = colors();
+    let acc = accent();
+    let hover_fill = if focus_on {
+        if is_light_mode() {
+            Color32::from_rgb(230, 249, 238)
+        } else {
+            Color32::from_rgb(21, 41, 29)
+        }
+    } else if is_light_mode() {
+        Color32::from_rgb(238, 244, 241)
+    } else {
+        Color32::from_rgb(26, 32, 36)
+    };
+    let fill = lerp_color(base_fill, hover_fill, t);
+    let stroke = if t > 0.02 {
+        let base_s = if focus_on { acc } else { c.border };
+        let alpha = if focus_on {
+            (155.0 * t).round() as u8
+        } else {
+            (120.0 * t).round() as u8
+        };
+        Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(base_s.r(), base_s.g(), base_s.b(), alpha),
+        )
+    } else {
+        Stroke::NONE
+    };
+
+    let inner = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            add_contents(ui, t);
+        });
+
+    let rect = inner.response.rect;
+    ui.ctx().data_mut(|d| d.insert_temp(row_id, rect));
+
+    if focus_on && t > 0.02 {
+        let bar_h = ((rect.height() - 10.0).max(8.0)) * t;
+        let bar_r = Rect::from_center_size(
+            egui::Pos2::new(rect.left() + 3.5, rect.center().y),
+            Vec2::new(3.5, bar_h),
+        );
+        let alpha = (255.0 * t).round().clamp(0.0, 255.0) as u8;
+        ui.painter().rect_filled(
+            bar_r,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), alpha),
+        );
+    }
+
+    (inner.response, hovered)
 }
 
 pub fn donut_kpi_card(

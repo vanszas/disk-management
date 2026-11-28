@@ -9,9 +9,10 @@ use crate::safety::classify_path_safety;
 use crate::scanner::snapshot::save_storage_snapshot;
 use crate::ui::performance_view::OverviewTelemetry;
 use crate::ui::theme::{
-    BtnStyle, accent, area_trend_chart, bg_elevated, bg_surface, border, capsule_bar_chart,
-    card_frame, donut_kpi_card, hero_card_frame, hero_pill_btn, is_light_mode, row_btn, row_even,
-    row_odd, status_badge, status_crit, status_safe, status_warn, table_cell, table_header_frame,
+    BtnStyle, accent, animated_focus_row, area_trend_chart, bg_elevated, bg_surface, border,
+    capsule_bar_chart, card_frame, donut_kpi_card, focus_bar_enabled, focus_bar_hud,
+    focus_bar_toggle, hero_card_frame, hero_pill_btn, is_light_mode, row_btn, row_even, row_odd,
+    status_badge, status_crit, status_safe, status_warn, table_cell, table_header_frame,
     text_dim, text_muted, text_primary, toolbar_btn, truncate_middle,
 };
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Sense, Stroke, Vec2};
@@ -816,6 +817,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                focus_bar_toggle(ui);
                 if toolbar_btn(
                     ui,
                     "Scan Folder",
@@ -829,7 +831,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 ui.add(
                     egui::TextEdit::singleline(state.folder_input)
                         .hint_text(r"Paste folder path, e.g. C:\Users\Name\Downloads")
-                        .desired_width((ui.available_width() - 120.0).clamp(130.0, 260.0)),
+                        .desired_width((ui.available_width() - 220.0).clamp(110.0, 240.0)),
                 );
             });
         });
@@ -1061,173 +1063,219 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         });
 
         let mut drill_target: Option<PathBuf> = None;
+        let focus_on = focus_bar_enabled();
+        let hover_id = ui.make_persistent_id("overview_hovered_folder");
+        if focus_on {
+            let prev_hover = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<(String, String, String)>(hover_id));
+            if let Some((ref nm, ref sz, ref fp)) = prev_hover {
+                focus_bar_hud(ui, Some((nm, sz, fp, true)));
+            } else {
+                focus_bar_hud(ui, None);
+            }
+            ui.add_space(6.0);
+        }
+
+        let mut next_hover: Option<(String, String, String)> = None;
 
         ScrollArea::vertical()
             .id_salt("overview_folders_scroll")
             .auto_shrink([false, false])
-            .show_rows(ui, 36.0, active_folders.len(), |ui, range| {
+            .show_rows(ui, 38.0, active_folders.len(), |ui, range| {
                 let max_chars = ((name_w / 7.2) as usize).max(14);
                 for idx in range {
                     let folder = &active_folders[idx];
                     let ratio = folder.size_bytes as f32 / max_folder as f32;
                     let protected = classify_path_safety(&folder.path).protected_reason();
+                    let base_fill = if idx % 2 == 0 { row_even() } else { row_odd() };
+                    let row_id = ui.make_persistent_id(("overview_focus_row", &folder.path));
 
-                    egui::Frame::new()
-                        .fill(if idx % 2 == 0 { row_even() } else { row_odd() })
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(10, 5))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                table_cell(ui, name_w, 24.0, false, |ui| {
-                                    let label_resp = ui.add(
-                                        egui::Label::new(
-                                            RichText::new(truncate_middle(&folder.name, max_chars))
-                                                .size(12.5)
-                                                .strong()
-                                                .color(text_primary()),
-                                        )
-                                        .sense(Sense::click()),
-                                    );
-                                    if label_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if label_resp
-                                        .on_hover_text(format!(
-                                            "Click to drill into {}",
-                                            folder.path.display()
-                                        ))
-                                        .clicked()
-                                    {
-                                        drill_target = Some(folder.path.clone());
-                                    }
-                                });
-
-                                table_cell(ui, bar_w, 24.0, false, |ui| {
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(bar_w - 6.0, 6.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter()
-                                        .rect_filled(rect, CornerRadius::same(3), bg_elevated());
-                                    let mut filled = rect;
-                                    filled.set_width((rect.width() * ratio).max(4.0));
-                                    ui.painter().rect_filled(
-                                        filled,
-                                        CornerRadius::same(3),
-                                        accent(),
-                                    );
-                                });
-
-                                table_cell(ui, files_w, 24.0, true, |ui| {
-                                    ui.label(
-                                        RichText::new(folder.file_count.to_string())
-                                            .size(11.5)
-                                            .monospace()
-                                            .color(text_dim()),
-                                    );
-                                });
-
-                                table_cell(ui, size_w, 24.0, true, |ui| {
-                                    ui.label(
-                                        RichText::new(format_bytes(folder.size_bytes))
-                                            .size(12.0)
-                                            .strong()
-                                            .monospace()
-                                            .color(text_primary()),
-                                    );
-                                });
-
-                                if has_deltas {
-                                    table_cell(ui, delta_w, 24.0, true, |ui| {
-                                        if let Some(&diff) = state.folder_deltas.get(&folder.path) {
-                                            let sign = if diff >= 0 { "+" } else { "-" };
-                                            let col = if diff > 0 {
-                                                status_warn()
-                                            } else {
-                                                status_safe()
-                                            };
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{sign}{}",
-                                                    format_bytes(diff.unsigned_abs())
-                                                ))
-                                                .size(11.0)
-                                                .monospace()
-                                                .color(col),
-                                            );
-                                        } else {
-                                            ui.label(
-                                                RichText::new("—").size(11.0).color(text_dim()),
-                                            );
-                                        }
-                                    });
+                    let (_, row_hovered) = animated_focus_row(ui, row_id, base_fill, false, |ui, t| {
+                        ui.horizontal(|ui| {
+                            table_cell(ui, name_w, 24.0, false, |ui| {
+                                if focus_on && t > 0.01 {
+                                    ui.add_space(6.0 * t);
                                 }
+                                let label_col = if focus_on && t > 0.35 {
+                                    accent()
+                                } else {
+                                    text_primary()
+                                };
+                                let label_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(truncate_middle(&folder.name, max_chars))
+                                            .size(12.5)
+                                            .strong()
+                                            .color(label_col),
+                                    )
+                                    .sense(Sense::click()),
+                                );
+                                if label_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if label_resp
+                                    .on_hover_text(format!(
+                                        "Click to drill into {}",
+                                        folder.path.display()
+                                    ))
+                                    .clicked()
+                                {
+                                    drill_target = Some(folder.path.clone());
+                                }
+                                if focus_on && t > 0.05 {
+                                    let ls = ui.cursor().min.x + 8.0;
+                                    let le = ui.max_rect().right() - 8.0;
+                                    if le - ls > 16.0 {
+                                        let acc = accent();
+                                        let y = ui.max_rect().center().y;
+                                        ui.painter().line_segment(
+                                            [egui::Pos2::new(ls, y), egui::Pos2::new(le, y)],
+                                            Stroke::new(
+                                                1.0,
+                                                Color32::from_rgba_unmultiplied(
+                                                    acc.r(),
+                                                    acc.g(),
+                                                    acc.b(),
+                                                    (90.0 * t).round() as u8,
+                                                ),
+                                            ),
+                                        );
+                                    }
+                                }
+                            });
 
-                                table_cell(ui, act_w, 24.0, true, |ui| {
-                                    if let Some(reason) = protected {
-                                        status_badge(ui, "Protected", text_muted())
-                                            .on_hover_text(reason);
-                                    } else if state.pending_folder_recycle.as_ref()
-                                        == Some(&folder.path)
-                                    {
-                                        if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
-                                            *state.pending_folder_recycle = None;
-                                        }
-                                        if row_btn(
-                                            ui,
-                                            "Confirm",
-                                            BtnStyle::Danger,
-                                            !state.action_busy,
-                                        )
-                                        .clicked()
-                                        {
-                                            out.on_action_started = Some(format!(
-                                                "Deleting folder {}...",
-                                                folder.name
-                                            ));
-                                            spawn_recycle_path(
-                                                folder.path.clone(),
-                                                true,
-                                                state.action_tx.clone(),
-                                                ui.ctx().clone(),
-                                            );
-                                            *state.pending_folder_recycle = None;
-                                        }
-                                    } else if row_btn(
+                            table_cell(ui, bar_w, 24.0, false, |ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(bar_w - 6.0, 6.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter()
+                                    .rect_filled(rect, CornerRadius::same(3), bg_elevated());
+                                let mut filled = rect;
+                                filled.set_width((rect.width() * ratio).max(4.0));
+                                ui.painter()
+                                    .rect_filled(filled, CornerRadius::same(3), accent());
+                            });
+
+                            table_cell(ui, files_w, 24.0, true, |ui| {
+                                ui.label(
+                                    RichText::new(folder.file_count.to_string())
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(text_dim()),
+                                );
+                            });
+
+                            table_cell(ui, size_w, 24.0, true, |ui| {
+                                ui.label(
+                                    RichText::new(format_bytes(folder.size_bytes))
+                                        .size(12.0)
+                                        .strong()
+                                        .monospace()
+                                        .color(if focus_on && t > 0.35 {
+                                            accent()
+                                        } else {
+                                            text_primary()
+                                        }),
+                                );
+                            });
+
+                            if has_deltas {
+                                table_cell(ui, delta_w, 24.0, true, |ui| {
+                                    if let Some(&diff) = state.folder_deltas.get(&folder.path) {
+                                        let sign = if diff >= 0 { "+" } else { "-" };
+                                        let col = if diff > 0 {
+                                            status_warn()
+                                        } else {
+                                            status_safe()
+                                        };
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{sign}{}",
+                                                format_bytes(diff.unsigned_abs())
+                                            ))
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(col),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("—").size(11.0).color(text_dim()),
+                                        );
+                                    }
+                                });
+                            }
+
+                            table_cell(ui, act_w, 24.0, true, |ui| {
+                                if let Some(reason) = protected {
+                                    status_badge(ui, "Protected", text_muted())
+                                        .on_hover_text(reason);
+                                } else if state.pending_folder_recycle.as_ref()
+                                    == Some(&folder.path)
+                                {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
+                                        *state.pending_folder_recycle = None;
+                                    }
+                                    if row_btn(
                                         ui,
-                                        "Delete",
+                                        "Confirm",
                                         BtnStyle::Danger,
                                         !state.action_busy,
                                     )
                                     .clicked()
                                     {
-                                        *state.pending_folder_recycle = Some(folder.path.clone());
+                                        out.on_action_started = Some(format!(
+                                            "Deleting folder {}...",
+                                            folder.name
+                                        ));
+                                        spawn_recycle_path(
+                                            folder.path.clone(),
+                                            true,
+                                            state.action_tx.clone(),
+                                            ui.ctx().clone(),
+                                        );
+                                        *state.pending_folder_recycle = None;
                                     }
-                                    if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
-                                        open_in_explorer(&folder.path);
-                                    }
-                                    if row_btn(
-                                        ui,
-                                        "Scan",
-                                        BtnStyle::Accent,
-                                        !state.action_busy,
-                                    )
+                                } else if row_btn(
+                                    ui,
+                                    "Delete",
+                                    BtnStyle::Danger,
+                                    !state.action_busy,
+                                )
+                                .clicked()
+                                {
+                                    *state.pending_folder_recycle = Some(folder.path.clone());
+                                }
+                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
+                                    open_in_explorer(&folder.path);
+                                }
+                                if row_btn(ui, "Scan", BtnStyle::Accent, !state.action_busy)
                                     .on_hover_text("Run a live scan scoped to this folder")
                                     .clicked()
-                                    {
-                                        out.on_scan_folder = Some(folder.path.clone());
-                                    }
-                                    if row_btn(ui, "Drill", BtnStyle::Secondary, true)
-                                        .on_hover_text("Browse subfolders inside this directory")
-                                        .clicked()
-                                    {
-                                        drill_target = Some(folder.path.clone());
-                                    }
-                                });
+                                {
+                                    out.on_scan_folder = Some(folder.path.clone());
+                                }
+                                if row_btn(ui, "Drill", BtnStyle::Secondary, true)
+                                    .on_hover_text("Browse subfolders inside this directory")
+                                    .clicked()
+                                {
+                                    drill_target = Some(folder.path.clone());
+                                }
                             });
                         });
+                    });
+                    if row_hovered {
+                        next_hover = Some((
+                            folder.name.clone(),
+                            format_bytes(folder.size_bytes),
+                            folder.path.display().to_string(),
+                        ));
+                    }
+                    ui.add_space(2.0);
                 }
             });
+        ui.ctx().data_mut(|d| d.insert_temp(hover_id, next_hover));
 
         if let Some(target) = drill_target {
             out.on_action_started = Some(format!("Inspecting {}...", target.display()));

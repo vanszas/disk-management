@@ -132,6 +132,7 @@ impl GrowthView {
         }
     }
 
+    #[allow(dead_code)]
     pub fn overview_label(&mut self, ui: &egui::Ui, root: &Path, fast: bool) -> String {
         self.poll(ui, root, fast);
         if let Some(Ok(Some(history))) = &self.result

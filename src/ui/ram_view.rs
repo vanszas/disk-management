@@ -3,11 +3,11 @@ use crate::actions::{
 };
 use crate::models::{format_bytes, RamSnapshot, ScanMessage};
 use crate::ui::theme::{
-    BtnStyle, accent, bg_elevated, card_frame, row_btn, row_even, row_odd, status_badge,
-    status_crit, status_dot, status_safe, status_warn, table_cell, table_header_frame, text_dim,
-    text_muted, text_primary, toolbar_btn, truncate_middle,
+    BtnStyle, accent, animated_focus_row, bg_elevated, card_frame, row_btn, row_even, row_odd,
+    status_badge, status_crit, status_dot, status_safe, status_warn, table_cell,
+    table_header_frame, text_dim, text_muted, text_primary, toolbar_btn, truncate_middle,
 };
-use egui::{CornerRadius, Margin, RichText, ScrollArea, Sense, Vec2};
+use egui::{CornerRadius, RichText, ScrollArea, Sense, Vec2};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -387,7 +387,7 @@ pub fn render_ram_view(
     ScrollArea::vertical()
         .id_salt("ram_table_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 28.0, rows.len(), |ui, range| {
+        .show_rows(ui, 36.0, rows.len(), |ui, range| {
             let max_name_chars = ((name_w / 7.2) as usize).max(16);
             let max_path_chars = ((path_w / 6.8) as usize).max(14);
 
@@ -401,105 +401,104 @@ pub fn render_ram_view(
                     status_safe()
                 };
 
-                egui::Frame::new()
-                    .fill(if row_i % 2 == 0 { row_even() } else { row_odd() })
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            table_cell(ui, name_w, 20.0, false, |ui| {
-                                status_dot(ui, dot_color);
-                                ui.label(
-                                    RichText::new(truncate_middle(&row.name, max_name_chars))
-                                        .size(12.0)
-                                        .color(text_primary()),
-                                )
-                                .on_hover_text(&row.name);
-                            });
+                let base_fill = if row_i % 2 == 0 { row_even() } else { row_odd() };
+                let row_id = ui.make_persistent_id(("ram_focus_row", &row.name, &row.pid_label));
+                animated_focus_row(ui, row_id, base_fill, false, |ui, _t| {
+                    ui.horizontal(|ui| {
+                        table_cell(ui, name_w, 24.0, false, |ui| {
+                            status_dot(ui, dot_color);
+                            ui.label(
+                                RichText::new(truncate_middle(&row.name, max_name_chars))
+                                    .size(12.0)
+                                    .color(text_primary()),
+                            )
+                            .on_hover_text(&row.name);
+                        });
 
-                            table_cell(ui, pid_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(&row.pid_label)
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(text_dim()),
-                                );
-                            });
+                        table_cell(ui, pid_w, 24.0, false, |ui| {
+                            ui.label(
+                                RichText::new(&row.pid_label)
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(text_dim()),
+                            );
+                        });
 
-                            let exe_display = if row.exe_path.is_empty() {
-                                "—"
-                            } else {
-                                &row.exe_path
-                            };
-                            table_cell(ui, path_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(truncate_middle(exe_display, max_path_chars))
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(text_dim()),
-                                )
-                                .on_hover_text(exe_display);
-                            });
+                        let exe_display = if row.exe_path.is_empty() {
+                            "—"
+                        } else {
+                            &row.exe_path
+                        };
+                        table_cell(ui, path_w, 24.0, false, |ui| {
+                            ui.label(
+                                RichText::new(truncate_middle(exe_display, max_path_chars))
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(text_dim()),
+                            )
+                            .on_hover_text(exe_display);
+                        });
 
-                            table_cell(ui, priv_w, 20.0, true, |ui| {
-                                ui.label(
-                                    RichText::new(format_bytes(row.private_bytes))
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(text_muted()),
-                                );
-                            });
+                        table_cell(ui, priv_w, 24.0, true, |ui| {
+                            ui.label(
+                                RichText::new(format_bytes(row.private_bytes))
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(text_muted()),
+                            );
+                        });
 
-                            table_cell(ui, ws_w, 20.0, true, |ui| {
-                                ui.label(
-                                    RichText::new(format_bytes(row.working_set_bytes))
-                                        .size(12.0)
-                                        .monospace()
-                                        .color(text_primary()),
-                                );
-                            });
+                        table_cell(ui, ws_w, 24.0, true, |ui| {
+                            ui.label(
+                                RichText::new(format_bytes(row.working_set_bytes))
+                                    .size(12.0)
+                                    .monospace()
+                                    .color(text_primary()),
+                            );
+                        });
 
-                            table_cell(ui, act_w, 24.0, true, |ui| {
-                                if let Some(ref reason) = row.protected_reason {
-                                    status_badge(ui, "Protected", text_dim())
-                                        .on_hover_text(reason);
-                                } else if let Some(pid) = row.pid_for_kill {
-                                    if state.pending_kill == Some(pid) {
-                                        if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
-                                            state.pending_kill = None;
-                                        }
-                                        if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
-                                            .clicked()
-                                        {
-                                            *on_action_started = Some(format!(
-                                                "Ending {} (PID {pid})...",
-                                                row.name
-                                            ));
-                                            spawn_end_process(
-                                                pid,
-                                                row.name.clone(),
-                                                action_tx.clone(),
-                                                ui.ctx().clone(),
-                                            );
-                                            state.pending_kill = None;
-                                        }
-                                    } else if row_btn(ui, "End", BtnStyle::Danger, !action_busy)
+                        table_cell(ui, act_w, 24.0, true, |ui| {
+                            if let Some(ref reason) = row.protected_reason {
+                                status_badge(ui, "Protected", text_dim()).on_hover_text(reason);
+                            } else if let Some(pid) = row.pid_for_kill {
+                                if state.pending_kill == Some(pid) {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
+                                        state.pending_kill = None;
+                                    }
+                                    if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
                                         .clicked()
                                     {
-                                        state.pending_kill = Some(pid);
+                                        *on_action_started = Some(format!(
+                                            "Ending {} (PID {pid})...",
+                                            row.name
+                                        ));
+                                        spawn_end_process(
+                                            pid,
+                                            row.name.clone(),
+                                            action_tx.clone(),
+                                            ui.ctx().clone(),
+                                        );
+                                        state.pending_kill = None;
                                     }
-                                } else {
-                                    status_badge(ui, "Grouped", text_dim())
-                                        .on_hover_text("Uncheck 'Group by App' to end an individual PID");
-                                }
-
-                                if !row.exe_path.is_empty()
-                                    && row_btn(ui, "Open", BtnStyle::Secondary, true).clicked()
+                                } else if row_btn(ui, "End", BtnStyle::Danger, !action_busy)
+                                    .clicked()
                                 {
-                                    open_in_explorer(Path::new(&row.exe_path));
+                                    state.pending_kill = Some(pid);
                                 }
-                            });
+                            } else {
+                                status_badge(ui, "Grouped", text_dim())
+                                    .on_hover_text("Uncheck 'Group by App' to end an individual PID");
+                            }
+
+                            if !row.exe_path.is_empty()
+                                && row_btn(ui, "Open", BtnStyle::Secondary, true).clicked()
+                            {
+                                open_in_explorer(Path::new(&row.exe_path));
+                            }
                         });
                     });
+                });
+                ui.add_space(2.0);
             }
         });
 }

@@ -1,10 +1,11 @@
 use crate::actions::{open_in_explorer, spawn_recycle_path};
 use crate::models::{HeavyFile, ScanMessage, format_bytes};
 use crate::ui::theme::{
-    BtnStyle, row_btn, row_even, row_odd, status_badge, status_dot, status_warn, table_cell,
-    table_header_frame, text_dim, text_muted, text_primary, truncate_middle,
+    BtnStyle, animated_focus_row, row_btn, row_even, row_odd, status_badge, status_dot,
+    status_warn, table_cell, table_header_frame, text_dim, text_muted, text_primary,
+    truncate_middle,
 };
-use egui::{Margin, RichText, ScrollArea};
+use egui::{RichText, ScrollArea};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
@@ -224,7 +225,7 @@ pub fn render_files_view(
     ScrollArea::vertical()
         .id_salt("files_table_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 28.0, indices.len(), |ui, range| {
+        .show_rows(ui, 36.0, indices.len(), |ui, range| {
             let max_name_chars = ((name_w / 7.2) as usize).max(16);
             let max_dir_chars = ((dir_w / 6.8) as usize).max(16);
 
@@ -237,87 +238,86 @@ pub fn render_files_view(
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
 
-                egui::Frame::new()
-                    .fill(if row_i % 2 == 0 { row_even() } else { row_odd() })
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            table_cell(ui, name_w, 20.0, false, |ui| {
-                                if file.protected_reason.is_some() {
-                                    status_dot(ui, status_warn());
+                let base_fill = if row_i % 2 == 0 { row_even() } else { row_odd() };
+                let row_id = ui.make_persistent_id(("files_focus_row", &file.path));
+
+                animated_focus_row(ui, row_id, base_fill, false, |ui, _t| {
+                    ui.horizontal(|ui| {
+                        table_cell(ui, name_w, 24.0, false, |ui| {
+                            if file.protected_reason.is_some() {
+                                status_dot(ui, status_warn());
+                            }
+                            ui.label(
+                                RichText::new(truncate_middle(&file.name, max_name_chars))
+                                    .size(12.0)
+                                    .color(text_primary()),
+                            )
+                            .on_hover_text(&full_path);
+                        });
+
+                        table_cell(ui, dir_w, 24.0, false, |ui| {
+                            ui.label(
+                                RichText::new(truncate_middle(&dir_str, max_dir_chars))
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(text_dim()),
+                            )
+                            .on_hover_text(&full_path);
+                        });
+
+                        let date_text = file
+                            .modified
+                            .map(|dt| dt.format("%Y-%m-%d").to_string())
+                            .unwrap_or_else(|| "—".to_string());
+                        table_cell(ui, date_w, 24.0, true, |ui| {
+                            ui.label(
+                                RichText::new(date_text)
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(text_dim()),
+                            );
+                        });
+
+                        table_cell(ui, size_w, 24.0, true, |ui| {
+                            ui.label(
+                                RichText::new(format_bytes(file.size_bytes))
+                                    .size(12.0)
+                                    .monospace()
+                                    .color(text_primary()),
+                            );
+                        });
+
+                        table_cell(ui, act_w, 24.0, true, |ui| {
+                            if let Some(ref reason) = file.protected_reason {
+                                status_badge(ui, "Protected", text_dim())
+                                    .on_hover_text(reason);
+                            } else if state.pending_recycle.as_ref() == Some(&file.path) {
+                                if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
+                                    state.pending_recycle = None;
                                 }
-                                ui.label(
-                                    RichText::new(truncate_middle(&file.name, max_name_chars))
-                                        .size(12.0)
-                                        .color(text_primary()),
-                                )
-                                .on_hover_text(&full_path);
-                            });
-
-                            table_cell(ui, dir_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(truncate_middle(&dir_str, max_dir_chars))
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(text_dim()),
-                                )
-                                .on_hover_text(&full_path);
-                            });
-
-                            let date_text = file
-                                .modified
-                                .map(|dt| dt.format("%Y-%m-%d").to_string())
-                                .unwrap_or_else(|| "—".to_string());
-                            table_cell(ui, date_w, 20.0, true, |ui| {
-                                ui.label(
-                                    RichText::new(date_text)
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(text_dim()),
-                                );
-                            });
-
-                            table_cell(ui, size_w, 20.0, true, |ui| {
-                                ui.label(
-                                    RichText::new(format_bytes(file.size_bytes))
-                                        .size(12.0)
-                                        .monospace()
-                                        .color(text_primary()),
-                                );
-                            });
-
-                            table_cell(ui, act_w, 24.0, true, |ui| {
-                                if let Some(ref reason) = file.protected_reason {
-                                    status_badge(ui, "Protected", text_dim())
-                                        .on_hover_text(reason);
-                                } else if state.pending_recycle.as_ref() == Some(&file.path) {
-                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
-                                        state.pending_recycle = None;
-                                    }
-                                    if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
-                                        .clicked()
-                                    {
-                                        *on_action_started =
-                                            Some(format!("Deleting {}...", file.name));
-                                        spawn_recycle_path(
-                                            file.path.clone(),
-                                            false,
-                                            action_tx.clone(),
-                                            ui.ctx().clone(),
-                                        );
-                                        state.pending_recycle = None;
-                                    }
-                                } else if row_btn(ui, "Recycle", BtnStyle::Danger, !action_busy)
-                                    .clicked()
+                                if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy).clicked()
                                 {
-                                    state.pending_recycle = Some(file.path.clone());
+                                    *on_action_started = Some(format!("Deleting {}...", file.name));
+                                    spawn_recycle_path(
+                                        file.path.clone(),
+                                        false,
+                                        action_tx.clone(),
+                                        ui.ctx().clone(),
+                                    );
+                                    state.pending_recycle = None;
                                 }
-                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
-                                    open_in_explorer(&file.path);
-                                }
-                            });
+                            } else if row_btn(ui, "Recycle", BtnStyle::Danger, !action_busy)
+                                .clicked()
+                            {
+                                state.pending_recycle = Some(file.path.clone());
+                            }
+                            if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
+                                open_in_explorer(&file.path);
+                            }
                         });
                     });
+                });
+                ui.add_space(2.0);
             }
         });
 }
