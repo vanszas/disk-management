@@ -207,8 +207,8 @@ pub fn render_junk_view(
     // Sortable Header
     table_header_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
-            table_cell(ui, check_w, 16.0, false, |_| {});
-            table_cell(ui, name_w, 16.0, false, |ui| {
+            table_cell(ui, check_w, 20.0, false, |_| {});
+            table_cell(ui, name_w, 20.0, false, |ui| {
                 if ui
                     .add(
                         egui::Button::new(
@@ -229,7 +229,7 @@ pub fn render_junk_view(
                     }
                 }
             });
-            table_cell(ui, cat_w, 16.0, false, |ui| {
+            table_cell(ui, cat_w, 20.0, false, |ui| {
                 if ui
                     .add(
                         egui::Button::new(
@@ -250,10 +250,10 @@ pub fn render_junk_view(
                     }
                 }
             });
-            table_cell(ui, files_w, 16.0, true, |ui| {
+            table_cell(ui, files_w, 20.0, true, |ui| {
                 ui.label(RichText::new("Files").size(11.5).strong().color(text_muted()));
             });
-            table_cell(ui, size_w, 16.0, true, |ui| {
+            table_cell(ui, size_w, 20.0, true, |ui| {
                 if ui
                     .add(
                         egui::Button::new(
@@ -271,7 +271,7 @@ pub fn render_junk_view(
                     }
                 }
             });
-            table_cell(ui, act_w, 16.0, true, |ui| {
+            table_cell(ui, act_w, 20.0, true, |ui| {
                 ui.label(
                     RichText::new("Actions")
                         .size(11.5)

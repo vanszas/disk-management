@@ -108,7 +108,70 @@ impl Default for PerformanceView {
     }
 }
 
+pub struct OverviewTelemetry {
+    pub cpu_pct: Option<f32>,
+    pub cpu_name: String,
+    pub gpu_pct: Option<f32>,
+    pub gpu_name: String,
+    pub vram_used: Option<u64>,
+    pub vram_total: Option<u64>,
+    pub ram_used: Option<u64>,
+    pub ram_total: Option<u64>,
+    pub ram_history: Vec<f32>,
+}
+
 impl PerformanceView {
+    pub fn set_demo_sample(&mut self) {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const MIB: u64 = 1024 * 1024;
+        self.paused = true;
+        self.sample = Sample {
+            cpu_name: "AMD Ryzen 7 8700F 8-Core Processor".into(),
+            physical_cores: Some(8),
+            logical_cores: 16,
+            cpu: Some(34.0),
+            ram_used: Some(10 * GIB + 240 * MIB),
+            ram_total: Some(16 * GIB),
+            adapters: vec![Adapter {
+                id: 1,
+                name: "NVIDIA GeForce RTX 5060 Ti".into(),
+                dedicated_capacity: Some(16 * GIB),
+                shared_capacity: Some(8 * GIB),
+                dedicated: Some(2640 * MIB),
+                shared: Some(284 * MIB),
+                load: Some(18.0),
+                temperature_c: Some(51),
+                ..Default::default()
+            }],
+            sampled_at: Some(chrono::Local::now()),
+            ..Default::default()
+        };
+    }
+
+    pub fn overview_telemetry(&self) -> OverviewTelemetry {
+        let adapter = self
+            .sample
+            .adapters
+            .iter()
+            .max_by_key(|a| (a.dedicated.unwrap_or(0), a.dedicated_capacity.unwrap_or(0)));
+        let ram_history = self
+            .history
+            .iter()
+            .filter_map(|p| p.ram.map(|v| (v as f32 / 100.0).clamp(0.05, 1.0)))
+            .collect();
+        OverviewTelemetry {
+            cpu_pct: self.sample.cpu.map(|v| v as f32),
+            cpu_name: self.sample.cpu_name.clone(),
+            gpu_pct: adapter.and_then(|a| a.load).map(|v| v as f32),
+            gpu_name: adapter.map(|a| a.name.clone()).unwrap_or_default(),
+            vram_used: adapter.and_then(|a| a.dedicated),
+            vram_total: adapter.and_then(|a| a.dedicated_capacity),
+            ram_used: self.sample.ram_used,
+            ram_total: self.sample.ram_total,
+            ram_history,
+        }
+    }
+
     fn trigger_ollama_poll(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         self.ollama_rx = Some(rx);
@@ -198,6 +261,7 @@ impl PerformanceView {
         });
     }
 
+    #[allow(dead_code)]
     pub fn overview(&self, ui: &mut egui::Ui) -> Option<bool> {
         let adapter = self
             .sample

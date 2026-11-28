@@ -68,11 +68,11 @@ fn sample_icon_pixel(x: f32, y: f32) -> [f32; 4] {
     if sd > 0.0 {
         return [0.0, 0.0, 0.0, 0.0];
     }
-    // Outer slate tile + crisp border
+    // Outer dark obsidian tile + subtle emerald border
     let mut col = if sd > -0.025 {
-        [0.18, 0.22, 0.30, 1.0]
+        [0.10, 0.45, 0.24, 1.0]
     } else {
-        [0.08, 0.095, 0.125, 1.0]
+        [0.055, 0.068, 0.075, 1.0]
     };
 
     // Minimalist 3-tier database cylinder
@@ -97,9 +97,9 @@ fn sample_icon_pixel(x: f32, y: f32) -> [f32; 4] {
     let gap2 = in_ellipse(x, y, cx, bot_cy - 0.005, rx * 1.03, ry * 0.72);
 
     if in_ellipse(x, y, cx, top_cy, rx, ry) {
-        col = [0.38, 0.65, 0.98, 1.0];
+        col = [0.35, 0.94, 0.56, 1.0];
     } else if (tier1 || tier2 || tier3) && !gap1 && !gap2 {
-        col = [0.23, 0.51, 0.96, 1.0];
+        col = [0.12, 0.84, 0.38, 1.0];
     }
 
     // Subtle right-side indicator dots on middle/bottom tiers
@@ -121,9 +121,9 @@ pub fn draw_database_logo(ui: &mut egui::Ui, size: f32) {
     // Minimalist rounded square badge
     p.rect(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(8),
         accent_subtle(),
-        Stroke::new(1.0, acc.linear_multiply(0.45)),
+        Stroke::new(1.0, acc.linear_multiply(0.55)),
         egui::StrokeKind::Inside,
     );
 
@@ -184,20 +184,20 @@ pub fn nav_item(
     icon: NavIcon,
     label: &str,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
     let c = colors();
     if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), accent_subtle());
+            .rect_filled(rect, CornerRadius::same(10), accent_subtle());
         let pill = Rect::from_min_size(
-            Pos2::new(rect.left() + 1.0, rect.top() + 6.0),
-            Vec2::new(2.5, rect.height() - 12.0),
+            Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+            Vec2::new(3.0, rect.height() - 14.0),
         );
         ui.painter()
             .rect_filled(pill, CornerRadius::same(2), accent());
     } else if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), c.hover);
+            .rect_filled(rect, CornerRadius::same(10), c.hover);
     }
 
     let icon_color = if active {
@@ -214,43 +214,84 @@ pub fn nav_item(
     };
 
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 17.0, rect.center().y),
-        Vec2::splat(13.0),
+        Pos2::new(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(13.5),
     );
     draw_nav_icon(ui.painter(), icon_rect, icon, icon_color);
 
     ui.painter().text(
-        Pos2::new(rect.left() + 31.0, rect.center().y),
+        Pos2::new(rect.left() + 33.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(12.5),
         text_color,
     );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 
+pub fn nav_rail_icon(
+    ui: &mut egui::Ui,
+    active: bool,
+    icon: NavIcon,
+    tooltip: &str,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let c = colors();
+    if active {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(10),
+            accent_subtle(),
+            Stroke::new(1.0, accent().linear_multiply(0.55)),
+            egui::StrokeKind::Inside,
+        );
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(10), c.hover);
+    }
+    let icon_color = if active {
+        accent()
+    } else if resp.hovered() {
+        text_primary()
+    } else {
+        text_muted()
+    };
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
+    draw_nav_icon(ui.painter(), icon_rect, icon, icon_color);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(tooltip)
+}
+
 pub fn theme_toggle_button(ui: &mut egui::Ui, width: f32, label: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
     let c = colors();
     ui.painter().rect(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(10),
         if resp.hovered() { c.hover } else { c.elevated },
         Stroke::new(1.0, if resp.hovered() { accent() } else { c.border }),
         egui::StrokeKind::Inside,
     );
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 17.0, rect.center().y),
-        Vec2::splat(13.0),
+        Pos2::new(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(13.5),
     );
     draw_nav_icon(ui.painter(), icon_rect, NavIcon::Theme, text_primary());
     ui.painter().text(
-        Pos2::new(rect.left() + 31.0, rect.center().y),
+        Pos2::new(rect.left() + 33.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         RichText::new(label).text(),
         egui::FontId::proportional(12.5),
         text_primary(),
     );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 

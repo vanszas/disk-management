@@ -65,6 +65,27 @@ enum Tab {
 }
 
 impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Usage => "Disk Usage",
+            Self::Junk => "Cleanup & Cache",
+            Self::Files => "Heavy Files",
+            Self::Duplicates => "Duplicates",
+            Self::Growth => "Growth & Alerts",
+            Self::SpaceGoal => "Space Goal",
+            Self::Performance => "GPU, VRAM & CPU",
+            Self::Ram => "RAM & Focus",
+            Self::Apps => "Installed Apps",
+            Self::Startup => "Startup Apps",
+            Self::Services => "Background Tasks",
+            Self::Net => "Network",
+            Self::SystemTools => "Locksmith & WSL2",
+            Self::StorageHistory => "Action History",
+            Self::StorageSettings => "Settings",
+        }
+    }
+
     fn is_storage(self) -> bool {
         matches!(
             self,
@@ -136,6 +157,7 @@ pub struct DiskApp {
     services_state: ServicesViewState,
     system_tools: system_tools_view::SystemToolsView,
     picked_scan_pending: bool,
+    sidebar_compact: bool,
     app_theme: AppTheme,
     theme_applied: bool,
     visual_audit: Option<VisualAudit>,
@@ -218,6 +240,7 @@ impl Default for DiskApp {
             services_state: ServicesViewState::default(),
             system_tools: Default::default(),
             picked_scan_pending: false,
+            sidebar_compact: false,
             app_theme: AppTheme::dark(),
             theme_applied: false,
             visual_audit: None,
@@ -394,6 +417,7 @@ impl DiskApp {
         self.audit_scope = Some((PathBuf::from(r"C:\"), true));
         self.audit_loading = false;
         self.showing_saved_scan = false;
+        self.performance.set_demo_sample();
         self.report = Some(ScanReport {
             drives,
             scanned_drive: r"C:\".into(),
@@ -1033,6 +1057,49 @@ impl DiskApp {
                 .id_salt("sidebar_nav_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if self.sidebar_compact {
+                        ui.vertical_centered(|ui| {
+                            for (tab, icon, label) in [
+                                (Tab::Overview, icons::NavIcon::Overview, "Overview"),
+                                (Tab::Usage, icons::NavIcon::DiskUsage, "Disk Usage"),
+                                (Tab::Junk, icons::NavIcon::Cleanup, "Cleanup & Cache"),
+                                (Tab::Files, icons::NavIcon::HeavyFiles, "Heavy Files"),
+                                (Tab::Duplicates, icons::NavIcon::Duplicates, "Duplicates"),
+                                (Tab::Growth, icons::NavIcon::Growth, "Growth & Alerts"),
+                                (Tab::SpaceGoal, icons::NavIcon::SpaceGoal, "Space Goal"),
+                                (Tab::Performance, icons::NavIcon::GpuVram, "GPU, VRAM & CPU"),
+                                (Tab::Ram, icons::NavIcon::Ram, "RAM & Focus"),
+                                (Tab::Apps, icons::NavIcon::Apps, "Installed Apps"),
+                                (Tab::Startup, icons::NavIcon::Startup, "Startup Apps"),
+                                (Tab::Services, icons::NavIcon::Tasks, "Background Tasks"),
+                                (Tab::Net, icons::NavIcon::Network, "Network"),
+                                (Tab::SystemTools, icons::NavIcon::Locksmith, "Locksmith & WSL2"),
+                                (Tab::StorageHistory, icons::NavIcon::History, "Action History"),
+                                (Tab::StorageSettings, icons::NavIcon::Settings, "Settings"),
+                            ] {
+                                if icons::nav_rail_icon(ui, self.active_tab == tab, icon, label)
+                                    .clicked()
+                                {
+                                    self.active_tab = tab;
+                                }
+                            }
+                            ui.add_space(6.0);
+                            let theme_label = match self.app_theme.mode {
+                                ThemeMode::Dark => "Switch to Light",
+                                ThemeMode::Light => "Switch to Dark",
+                            };
+                            if icons::nav_rail_icon(ui, false, icons::NavIcon::Theme, theme_label)
+                                .clicked()
+                            {
+                                self.app_theme = match self.app_theme.mode {
+                                    ThemeMode::Dark => AppTheme::light(),
+                                    ThemeMode::Light => AppTheme::dark(),
+                                };
+                                apply_app_theme(ui.ctx(), &self.app_theme);
+                            }
+                        });
+                        return;
+                    }
                     let btn_w = (ui.available_width() - 6.0).max(120.0);
                     let nav_group = |ui: &mut egui::Ui, title: &str| {
                         ui.add_space(7.0);
@@ -1178,13 +1245,13 @@ impl DiskApp {
             self.trigger_scan(&ctx);
         }
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let demo_mode = self.visual_audit.as_ref().is_some_and(|a| a.demo_mode);
         self.performance.tick(
             &ctx,
-            !minimized && self.active_tab == Tab::Performance,
-            !minimized && self.active_tab == Tab::Overview,
+            !demo_mode && !minimized && self.active_tab == Tab::Performance,
+            !demo_mode && !minimized && self.active_tab == Tab::Overview,
         );
         let wide = ui.available_width() >= 1020.;
-        let demo_mode = self.visual_audit.as_ref().is_some_and(|a| a.demo_mode);
         let root = self.scan_target();
         let scope = (root.clone(), self.fast_mode);
         if !demo_mode && !self.scanning && !self.action_busy && self.audit_scope.as_ref() != Some(&scope) {
@@ -1327,11 +1394,24 @@ impl DiskApp {
                 if !wide {
                     ui.horizontal_wrapped(|ui| self.navigation(ui, false));
                 }
-                if self.active_tab.is_storage() || self.active_tab == Tab::Overview || self.scanning
-                    || self.active_tab == Tab::Apps
-                {
-                    ui.horizontal_wrapped(|ui| render_controls(ui, self));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(self.active_tab.title())
+                            .size(16.5)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    if self.active_tab.is_storage()
+                        || self.active_tab == Tab::Overview
+                        || self.scanning
+                        || self.active_tab == Tab::Apps
+                    {
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| render_controls(ui, self),
+                        );
+                    }
+                });
 
                 if let Some(percent) = self.scan_percent
                     && (self.scanning
@@ -1485,28 +1565,50 @@ impl DiskApp {
             });
 
         if wide {
+            let rail_w = if self.sidebar_compact { 62.0 } else { 202.0 };
             egui::Panel::left("main_navigation")
                 .resizable(false)
-                .exact_size(196.)
+                .exact_size(rail_w)
                 .frame(
                     egui::Frame::new()
                         .fill(theme::bg_surface())
                         .stroke(Stroke::new(1.0, theme::border()))
-                        .inner_margin(egui::Margin::symmetric(10, 10)),
+                        .inner_margin(egui::Margin::symmetric(10, 12)),
                 )
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(6.0);
-                        icons::draw_database_logo(ui, 24.0);
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new("DiskManagement")
-                                .size(14.5)
-                                .strong()
-                                .color(text_primary()),
-                        );
-                    });
-                    ui.add_space(8.);
+                    if self.sidebar_compact {
+                        ui.vertical_centered(|ui| {
+                            icons::draw_database_logo(ui, 28.0);
+                            ui.add_space(4.0);
+                            if theme::row_btn(ui, "»", theme::BtnStyle::Ghost, true)
+                                .on_hover_text("Expand sidebar labels")
+                                .clicked()
+                            {
+                                self.sidebar_compact = false;
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            icons::draw_database_logo(ui, 26.0);
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new("DiskMgmt")
+                                    .size(14.5)
+                                    .strong()
+                                    .color(text_primary()),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::row_btn(ui, "«", theme::BtnStyle::Ghost, true)
+                                    .on_hover_text("Collapse sidebar to icon rail")
+                                    .clicked()
+                                {
+                                    self.sidebar_compact = true;
+                                }
+                            });
+                        });
+                    }
+                    ui.add_space(10.);
                     self.navigation(ui, true);
                 });
         }
@@ -1537,78 +1639,66 @@ impl DiskApp {
                 match self.active_tab {
                     Tab::Overview => {
                         egui::ScrollArea::vertical().id_salt("overview_scroll").show(ui, |ui| {
-                        let root = self.scan_target();
-                        let growth = self.growth_view.overview_label(ui, &root, self.fast_mode);
-                        theme::section_header(
-                            ui,
-                            "Overview",
-                            Some(&format!("{growth} · Click CPU/GPU/VRAM/RAM or drive cards")),
-                        );
-                        ui.add_space(6.);
-                        if let Some(open_ram) = self.performance.overview(ui) {
-                            self.active_tab = if open_ram { Tab::Ram } else { Tab::Performance };
-                        }
-                        ui.add_space(8.);
-                        ui.horizontal_wrapped(|ui| {
-                            if theme::toolbar_btn(
-                                ui,
-                                "Browse Folder...",
-                                theme::BtnStyle::Secondary,
-                                !self.scanning && !self.action_busy,
-                            )
-                            .on_hover_text("Pick a folder with Windows Explorer to scan")
-                            .clicked()
-                            {
-                                crate::actions::spawn_pick_folder(self.action_tx.clone(), ctx.clone());
-                            }
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.folder_input)
-                                    .hint_text(r"Or paste folder path, e.g. C:\Users\Name\Downloads")
-                                    .desired_width((ui.available_width() - 220.0).clamp(160.0, 360.0)),
-                            );
-                            if theme::toolbar_btn(
-                                ui,
-                                "Scan Folder",
-                                theme::BtnStyle::Primary,
-                                !self.scanning && !self.action_busy,
-                            )
-                            .clicked()
-                            {
-                                let path = std::path::Path::new(self.folder_input.trim());
-                                match path.canonicalize() {
-                                    Ok(path) if path.is_dir() && std::path::Path::new(self.folder_input.trim()).is_absolute() => {
-                                        self.scan_specific_folder(&ctx, path);
-                                    }
-                                    _ => self.action_status = Some("Enter an existing absolute folder path.".into()),
-                                }
-                            }
-                        });
-                        ui.add_space(8.);
+                        let telemetry = self.performance.overview_telemetry();
                         let old_drive = self.selected_drive.clone();
-                        let mut scan_folder_req: Option<PathBuf> = None;
-                        render_overview(
+                        let scan_lbl = self.scan_label();
+                        let out = render_overview(
                             ui,
-                            &self.drives,
-                            &mut self.selected_drive,
-                            self.report.as_ref(),
-                            self.prev_snapshot.as_ref(),
-                            &self.folder_deltas,
-                            &mut self.drill_stack,
-                            &mut self.pending_folder_recycle,
-                            self.action_busy,
-                            &self.action_tx,
-                            &mut started_msg,
-                            &mut saved_snapshot,
-                            &mut scan_folder_req,
+                            crate::ui::overview::OverviewState {
+                                drives: &self.drives,
+                                selected_drive: &mut self.selected_drive,
+                                report: self.report.as_ref(),
+                                prev_snapshot: self.prev_snapshot.as_ref(),
+                                folder_deltas: &self.folder_deltas,
+                                drill_stack: &mut self.drill_stack,
+                                pending_folder_recycle: &mut self.pending_folder_recycle,
+                                folder_input: &mut self.folder_input,
+                                action_busy: self.action_busy,
+                                scanning: self.scanning,
+                                scan_label: scan_lbl,
+                                telemetry: &telemetry,
+                                action_tx: &self.action_tx,
+                            },
                         );
                         if self.selected_drive != old_drive {
                             self.folder_scope = None;
                         }
-                        if let Some(folder) = scan_folder_req {
-                            self.scan_specific_folder(&ctx, folder);
+                        if out.on_action_started.is_some() {
+                            started_msg = out.on_action_started;
                         }
-                        if self.report.is_none() {
-                            self.prompt_scan(ui, "Scan this location to see what takes up space.");
+                        if out.on_snapshot_saved.is_some() {
+                            saved_snapshot = out.on_snapshot_saved;
+                        }
+                        if out.on_open_perf {
+                            self.active_tab = Tab::Performance;
+                        }
+                        if out.on_open_ram {
+                            self.active_tab = Tab::Ram;
+                        }
+                        if out.on_browse_folder {
+                            crate::actions::spawn_pick_folder(self.action_tx.clone(), ctx.clone());
+                        }
+                        if out.on_trigger_scan {
+                            self.trigger_scan(&ctx);
+                        }
+                        if out.on_submit_folder_input {
+                            let path = std::path::Path::new(self.folder_input.trim());
+                            match path.canonicalize() {
+                                Ok(path)
+                                    if path.is_dir()
+                                        && std::path::Path::new(self.folder_input.trim())
+                                            .is_absolute() =>
+                                {
+                                    self.scan_specific_folder(&ctx, path);
+                                }
+                                _ => {
+                                    self.action_status =
+                                        Some("Enter an existing absolute folder path.".into())
+                                }
+                            }
+                        }
+                        if let Some(folder) = out.on_scan_folder {
+                            self.scan_specific_folder(&ctx, folder);
                         }
                         });
                     }

@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Style, Vec2, Visuals};
+use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, Style, Vec2, Visuals};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
@@ -45,39 +45,39 @@ pub struct AppTheme {
 }
 
 const DARK_COLORS: ThemeColors = ThemeColors {
-    background: Color32::from_rgb(13, 15, 19),
-    surface: Color32::from_rgb(20, 23, 29),
-    elevated: Color32::from_rgb(28, 32, 40),
-    hover: Color32::from_rgb(36, 41, 52),
-    row_even: Color32::from_rgb(17, 19, 24),
-    row_odd: Color32::from_rgb(22, 25, 31),
-    border: Color32::from_rgb(40, 45, 56),
-    foreground: Color32::from_rgb(236, 239, 244),
-    muted_foreground: Color32::from_rgb(152, 160, 176),
-    dim_foreground: Color32::from_rgb(104, 112, 128),
-    primary: Color32::from_rgb(59, 130, 246),
-    primary_subtle: Color32::from_rgb(26, 44, 74),
-    safe: Color32::from_rgb(52, 211, 153),
-    warn: Color32::from_rgb(245, 158, 11),
-    destructive: Color32::from_rgb(239, 68, 68),
+    background: Color32::from_rgb(11, 13, 14),
+    surface: Color32::from_rgb(19, 22, 25),
+    elevated: Color32::from_rgb(27, 32, 36),
+    hover: Color32::from_rgb(35, 42, 48),
+    row_even: Color32::from_rgb(19, 22, 25),
+    row_odd: Color32::from_rgb(23, 27, 31),
+    border: Color32::from_rgb(34, 40, 46),
+    foreground: Color32::from_rgb(243, 246, 249),
+    muted_foreground: Color32::from_rgb(148, 160, 173),
+    dim_foreground: Color32::from_rgb(99, 110, 123),
+    primary: Color32::from_rgb(30, 215, 96),
+    primary_subtle: Color32::from_rgb(17, 45, 28),
+    safe: Color32::from_rgb(30, 215, 96),
+    warn: Color32::from_rgb(251, 191, 36),
+    destructive: Color32::from_rgb(255, 107, 107),
 };
 
 const LIGHT_COLORS: ThemeColors = ThemeColors {
-    background: Color32::from_rgb(244, 246, 250),
+    background: Color32::from_rgb(243, 246, 245),
     surface: Color32::from_rgb(255, 255, 255),
-    elevated: Color32::from_rgb(238, 242, 247),
-    hover: Color32::from_rgb(226, 232, 240),
+    elevated: Color32::from_rgb(237, 242, 240),
+    hover: Color32::from_rgb(226, 234, 231),
     row_even: Color32::from_rgb(255, 255, 255),
-    row_odd: Color32::from_rgb(248, 250, 252),
-    border: Color32::from_rgb(214, 222, 233),
-    foreground: Color32::from_rgb(15, 23, 42),
-    muted_foreground: Color32::from_rgb(71, 85, 105),
-    dim_foreground: Color32::from_rgb(100, 116, 139),
-    primary: Color32::from_rgb(37, 99, 235),
-    primary_subtle: Color32::from_rgb(219, 234, 254),
-    safe: Color32::from_rgb(16, 148, 105),
-    warn: Color32::from_rgb(202, 110, 4),
-    destructive: Color32::from_rgb(214, 38, 38),
+    row_odd: Color32::from_rgb(247, 250, 249),
+    border: Color32::from_rgb(216, 226, 222),
+    foreground: Color32::from_rgb(15, 23, 26),
+    muted_foreground: Color32::from_rgb(82, 96, 104),
+    dim_foreground: Color32::from_rgb(124, 139, 148),
+    primary: Color32::from_rgb(22, 163, 74),
+    primary_subtle: Color32::from_rgb(220, 252, 231),
+    safe: Color32::from_rgb(22, 163, 74),
+    warn: Color32::from_rgb(217, 119, 6),
+    destructive: Color32::from_rgb(225, 29, 72),
 };
 
 impl AppTheme {
@@ -107,8 +107,13 @@ impl AppTheme {
 }
 
 #[inline]
+pub fn is_light_mode() -> bool {
+    LIGHT_MODE.load(Ordering::Relaxed)
+}
+
+#[inline]
 pub fn colors() -> ThemeColors {
-    if LIGHT_MODE.load(Ordering::Relaxed) {
+    if is_light_mode() {
         LIGHT_COLORS
     } else {
         DARK_COLORS
@@ -201,52 +206,52 @@ pub fn apply_app_theme(ctx: &egui::Context, theme: &AppTheme) {
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(5);
 
     let btn_border = if theme.mode == ThemeMode::Dark {
-        Color32::from_rgb(56, 65, 82)
+        Color32::from_rgb(44, 51, 59)
     } else {
-        Color32::from_rgb(203, 213, 225)
+        Color32::from_rgb(203, 213, 209)
     };
     let btn_fill = if theme.mode == ThemeMode::Dark {
-        Color32::from_rgb(28, 34, 46)
+        Color32::from_rgb(25, 30, 34)
     } else {
         Color32::from_rgb(255, 255, 255)
     };
     let btn_hover = if theme.mode == ThemeMode::Dark {
-        Color32::from_rgb(38, 46, 62)
+        Color32::from_rgb(35, 42, 48)
     } else {
-        Color32::from_rgb(241, 245, 249)
+        Color32::from_rgb(237, 242, 240)
     };
 
     visuals.widgets.inactive.bg_fill = btn_fill;
     visuals.widgets.inactive.weak_bg_fill = btn_fill;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, btn_border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.hovered.bg_fill = btn_hover;
     visuals.widgets.hovered.weak_bg_fill = btn_hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, c.primary);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.active.bg_fill = c.primary_subtle;
     visuals.widgets.active.weak_bg_fill = c.primary_subtle;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, c.primary);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.active.corner_radius = CornerRadius::same(5);
+    visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.open.bg_fill = btn_hover;
     visuals.widgets.open.weak_bg_fill = btn_hover;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, c.primary);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.open.corner_radius = CornerRadius::same(5);
+    visuals.widgets.open.corner_radius = CornerRadius::same(8);
 
     visuals.selection.bg_fill = c.primary_subtle;
     visuals.selection.stroke = Stroke::new(1.0, c.primary);
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(6.0, 5.0);
-    style.spacing.button_padding = egui::vec2(10.0, 4.0);
-    style.spacing.interact_size.y = 24.0;
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(12.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
     style.spacing.window_margin = Margin::same(theme.spacing.md as i8);
 
     ctx.set_global_style(style);
@@ -263,68 +268,68 @@ pub enum BtnStyle {
 }
 
 fn btn_palette(style: BtnStyle) -> (Color32, Color32, Color32) {
-    let light = LIGHT_MODE.load(Ordering::Relaxed);
+    let light = is_light_mode();
     let c = colors();
     match (style, light) {
         (BtnStyle::Primary, false) => (
-            Color32::from_rgb(37, 99, 235),
-            Color32::from_rgb(59, 130, 246),
-            Color32::WHITE,
+            Color32::from_rgb(30, 215, 96),
+            Color32::from_rgb(30, 215, 96),
+            Color32::from_rgb(7, 26, 14),
         ),
         (BtnStyle::Primary, true) => (
-            Color32::from_rgb(37, 99, 235),
-            Color32::from_rgb(29, 78, 216),
+            Color32::from_rgb(22, 163, 74),
+            Color32::from_rgb(21, 128, 61),
             Color32::WHITE,
         ),
         (BtnStyle::Secondary, false) => (
-            Color32::from_rgb(30, 36, 48),
-            Color32::from_rgb(56, 65, 82),
+            Color32::from_rgb(26, 31, 35),
+            Color32::from_rgb(45, 53, 60),
             c.foreground,
         ),
         (BtnStyle::Secondary, true) => (
             Color32::WHITE,
-            Color32::from_rgb(203, 213, 225),
+            Color32::from_rgb(203, 213, 209),
             c.foreground,
         ),
         (BtnStyle::Ghost, false) => (
             Color32::TRANSPARENT,
-            Color32::from_rgb(46, 54, 70),
+            Color32::from_rgb(38, 45, 52),
             c.muted_foreground,
         ),
         (BtnStyle::Ghost, true) => (
             Color32::TRANSPARENT,
-            Color32::from_rgb(226, 232, 240),
+            Color32::from_rgb(220, 228, 224),
             c.muted_foreground,
         ),
         (BtnStyle::Accent, false) => (
-            Color32::from_rgb(23, 37, 61),
-            Color32::from_rgba_unmultiplied(59, 130, 246, 165),
-            Color32::from_rgb(147, 197, 253),
+            Color32::from_rgb(17, 45, 28),
+            Color32::from_rgba_unmultiplied(30, 215, 96, 145),
+            Color32::from_rgb(74, 222, 128),
         ),
         (BtnStyle::Accent, true) => (
-            Color32::from_rgb(239, 246, 255),
-            Color32::from_rgba_unmultiplied(37, 99, 235, 150),
-            Color32::from_rgb(29, 78, 216),
+            Color32::from_rgb(236, 253, 245),
+            Color32::from_rgba_unmultiplied(22, 163, 74, 140),
+            Color32::from_rgb(21, 128, 61),
         ),
         (BtnStyle::Safe, false) => (
-            Color32::from_rgb(16, 43, 36),
-            Color32::from_rgba_unmultiplied(16, 185, 129, 155),
-            Color32::from_rgb(52, 211, 153),
+            Color32::from_rgb(16, 43, 29),
+            Color32::from_rgba_unmultiplied(30, 215, 96, 150),
+            Color32::from_rgb(74, 222, 128),
         ),
         (BtnStyle::Safe, true) => (
             Color32::from_rgb(236, 253, 245),
-            Color32::from_rgba_unmultiplied(16, 148, 105, 155),
-            Color32::from_rgb(4, 120, 87),
+            Color32::from_rgba_unmultiplied(22, 163, 74, 150),
+            Color32::from_rgb(21, 128, 61),
         ),
         (BtnStyle::Danger, false) => (
-            Color32::from_rgb(46, 22, 27),
-            Color32::from_rgba_unmultiplied(239, 68, 68, 155),
-            Color32::from_rgb(248, 113, 113),
+            Color32::from_rgb(46, 22, 24),
+            Color32::from_rgba_unmultiplied(255, 107, 107, 150),
+            Color32::from_rgb(255, 135, 135),
         ),
         (BtnStyle::Danger, true) => (
             Color32::from_rgb(254, 242, 242),
-            Color32::from_rgba_unmultiplied(214, 38, 38, 150),
-            Color32::from_rgb(185, 28, 28),
+            Color32::from_rgba_unmultiplied(225, 29, 72, 145),
+            Color32::from_rgb(190, 18, 60),
         ),
     }
 }
@@ -359,24 +364,75 @@ pub fn styled_btn(
 
 #[inline]
 pub fn row_btn(ui: &mut egui::Ui, label: &str, style: BtnStyle, enabled: bool) -> egui::Response {
-    styled_btn(ui, label, style, enabled, 22.0, 11.5, 5)
+    styled_btn(ui, label, style, enabled, 23.0, 11.5, 7)
 }
 
 #[inline]
 pub fn toolbar_btn(ui: &mut egui::Ui, label: &str, style: BtnStyle, enabled: bool) -> egui::Response {
-    styled_btn(ui, label, style, enabled, 26.0, 12.0, 6)
+    styled_btn(ui, label, style, enabled, 28.0, 12.0, 14)
+}
+
+pub fn hero_pill_btn(
+    ui: &mut egui::Ui,
+    label: &str,
+    primary_emerald: bool,
+    enabled: bool,
+) -> egui::Response {
+    let light = is_light_mode();
+    let (fill, stroke, text_col) = if primary_emerald {
+        if enabled {
+            (
+                Color32::from_rgb(30, 215, 96),
+                Color32::from_rgb(30, 215, 96),
+                Color32::from_rgb(7, 26, 14),
+            )
+        } else {
+            (
+                Color32::from_rgb(190, 204, 196),
+                Color32::from_rgb(190, 204, 196),
+                Color32::from_rgb(90, 102, 95),
+            )
+        }
+    } else if light {
+        // Light mode hero card is inverted dark (#121619)
+        (
+            Color32::TRANSPARENT,
+            Color32::from_rgb(70, 82, 90),
+            Color32::from_rgb(240, 245, 248),
+        )
+    } else {
+        // Dark mode hero card is crisp white (#FFFFFF)
+        (
+            Color32::WHITE,
+            Color32::from_rgb(212, 220, 226),
+            Color32::from_rgb(15, 23, 26),
+        )
+    };
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).size(12.5).strong().color(text_col))
+            .fill(fill)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(CornerRadius::same(17))
+            .min_size(Vec2::new(112.0, 34.0)),
+    )
 }
 
 pub fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 18);
-    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 95);
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
+    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90);
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(8, 3))
+        .corner_radius(CornerRadius::same(11))
+        .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.0).color(color));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+                ui.painter().circle_filled(dot_r.center(), 2.5, color);
+                ui.label(RichText::new(label).size(11.0).color(color));
+            });
         })
         .response
 }
@@ -386,8 +442,24 @@ pub fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(c.surface)
         .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 10))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::symmetric(16, 14))
+}
+
+pub fn hero_card_frame() -> egui::Frame {
+    if is_light_mode() {
+        egui::Frame::new()
+            .fill(Color32::from_rgb(18, 22, 25))
+            .stroke(Stroke::new(1.0, Color32::from_rgb(34, 40, 46)))
+            .corner_radius(CornerRadius::same(18))
+            .inner_margin(Margin::symmetric(18, 16))
+    } else {
+        egui::Frame::new()
+            .fill(Color32::WHITE)
+            .stroke(Stroke::new(1.0, Color32::from_rgb(229, 235, 232)))
+            .corner_radius(CornerRadius::same(18))
+            .inner_margin(Margin::symmetric(18, 16))
+    }
 }
 
 pub fn section_header(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>) {
@@ -540,8 +612,336 @@ pub fn table_header_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(c.elevated)
         .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 5))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(10, 7))
+}
+
+pub fn donut_gauge(
+    ui: &mut egui::Ui,
+    diameter: f32,
+    ratio: f32,
+    ring_color: Color32,
+    center_text: &str,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
+    let p = ui.painter();
+    let c = colors();
+    let center = rect.center();
+    let stroke_w = (diameter * 0.12).clamp(5.0, 8.0);
+    let radius = (diameter - stroke_w) * 0.5;
+    let frac = ratio.clamp(0.0, 1.0);
+
+    p.circle_stroke(center, radius, Stroke::new(stroke_w, c.elevated));
+
+    if frac > 0.01 {
+        let segs = ((frac * 56.0).ceil() as usize).max(2);
+        let start = -std::f32::consts::FRAC_PI_2;
+        let span = std::f32::consts::TAU * frac;
+        let pts: Vec<egui::Pos2> = (0..=segs)
+            .map(|i| {
+                let a = start + span * (i as f32 / segs as f32);
+                egui::Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin())
+            })
+            .collect();
+        if let (Some(&first), Some(&last)) = (pts.first(), pts.last()) {
+            p.circle_filled(first, stroke_w * 0.5, ring_color);
+            p.circle_filled(last, stroke_w * 0.5, ring_color);
+        }
+        p.add(egui::Shape::line(pts, Stroke::new(stroke_w, ring_color)));
+    }
+
+    p.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        center_text,
+        egui::FontId::proportional((diameter * 0.21).clamp(11.0, 14.0)),
+        c.foreground,
+    );
+}
+
+pub fn donut_kpi_card(
+    ui: &mut egui::Ui,
+    tag: &str,
+    title: &str,
+    value: &str,
+    detail: &str,
+    ratio: f32,
+    ring_color: Color32,
+) -> egui::Response {
+    let c = colors();
+    let resp = card_frame()
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(88.0);
+            ui.horizontal(|ui| {
+                let gauge_sz = 64.0;
+                let left_w = (ui.available_width() - gauge_sz - 12.0).max(90.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 86.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_width(left_w);
+                        ui.set_max_width(left_w);
+                        ui.horizontal(|ui| {
+                            let badge_bg =
+                                Color32::from_rgba_unmultiplied(ring_color.r(), ring_color.g(), ring_color.b(), 30);
+                            let (br, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                            ui.painter().circle_filled(br.center(), 11.0, badge_bg);
+                            ui.painter().text(
+                                br.center(),
+                                egui::Align2::CENTER_CENTER,
+                                tag,
+                                egui::FontId::proportional(9.5),
+                                ring_color,
+                            );
+                            ui.label(RichText::new(title).size(12.5).color(c.muted_foreground));
+                        });
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(value)
+                                    .size(21.0)
+                                    .strong()
+                                    .color(c.foreground),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(value);
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(detail).size(11.0).color(c.muted_foreground),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(detail);
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pct_lbl = format!("{:.0}%", (ratio.clamp(0.0, 1.0) * 100.0).round());
+                    donut_gauge(ui, gauge_sz, ratio, ring_color, &pct_lbl);
+                });
+            });
+        })
+        .response
+        .interact(Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+pub fn area_trend_chart(
+    ui: &mut egui::Ui,
+    values: &[f32],
+    x_labels: &[&str],
+    peak_label: &str,
+    height: f32,
+) {
+    let w = ui.available_width().max(120.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    let p = ui.painter();
+    let c = colors();
+    let pad_top = 22.0;
+    let pad_bot = if x_labels.is_empty() { 8.0 } else { 20.0 };
+    let pad_x = 10.0;
+    let plot = Rect::from_min_max(
+        egui::Pos2::new(rect.left() + pad_x, rect.top() + pad_top),
+        egui::Pos2::new(rect.right() - pad_x, (rect.bottom() - pad_bot).max(rect.top() + pad_top + 16.0)),
+    );
+
+    // Subtle horizontal grid guidelines
+    for t in [0.25f32, 0.55, 0.85] {
+        let gy = egui::lerp(plot.top()..=plot.bottom(), t);
+        p.line_segment(
+            [egui::Pos2::new(plot.left(), gy), egui::Pos2::new(plot.right(), gy)],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(c.border.r(), c.border.g(), c.border.b(), 140)),
+        );
+    }
+
+    let pts_src: Vec<f32> = if values.len() >= 2 {
+        values.iter().map(|v| v.clamp(0.05, 1.0)).collect()
+    } else {
+        vec![0.35, 0.52, 0.44, 0.82, 0.64, 0.48]
+    };
+
+    // Catmull-Rom-style smooth interpolation across 44 samples
+    let samples = 44usize;
+    let mut curve: Vec<egui::Pos2> = Vec::with_capacity(samples + 1);
+    let n = pts_src.len();
+    for s in 0..=samples {
+        let u = s as f32 / samples as f32;
+        let scaled = u * (n - 1) as f32;
+        let i = (scaled.floor() as usize).min(n - 2);
+        let t = scaled - i as f32;
+        let smooth_t = t * t * (3.0 - 2.0 * t);
+        let y_norm = pts_src[i] * (1.0 - smooth_t) + pts_src[i + 1] * smooth_t;
+        let x = egui::lerp(plot.left()..=plot.right(), u);
+        let y = egui::lerp(plot.bottom()..=plot.top(), y_norm);
+        curve.push(egui::Pos2::new(x, y));
+    }
+
+    // Translucent emerald vertical gradient area fill
+    let em = c.primary;
+    let top_fill = Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 88);
+    let bot_fill = Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 0);
+    let mut mesh = egui::Mesh::default();
+    for (idx, &pt) in curve.iter().enumerate() {
+        let base_idx = (idx * 2) as u32;
+        mesh.colored_vertex(pt, top_fill);
+        mesh.colored_vertex(egui::Pos2::new(pt.x, plot.bottom()), bot_fill);
+        if idx > 0 {
+            mesh.add_triangle(base_idx - 2, base_idx - 1, base_idx);
+            mesh.add_triangle(base_idx - 1, base_idx, base_idx + 1);
+        }
+    }
+    p.add(egui::Shape::mesh(std::sync::Arc::new(mesh)));
+
+    // Crisp smooth stroke on top
+    p.add(egui::Shape::line(curve.clone(), Stroke::new(2.2, em)));
+
+    // Peak highlight marker + floating callout badge
+    if let Some(&peak_pt) = curve.iter().min_by(|a, b| a.y.total_cmp(&b.y)) {
+        p.circle_filled(
+            peak_pt,
+            7.5,
+            Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 55),
+        );
+        p.circle_filled(peak_pt, 4.0, Color32::WHITE);
+        p.circle_stroke(peak_pt, 4.0, Stroke::new(2.0, em));
+
+        if !peak_label.is_empty() {
+            let galley = p.layout_no_wrap(
+                peak_label.to_string(),
+                egui::FontId::proportional(10.5),
+                c.foreground,
+            );
+            let pill_w = galley.size().x + 12.0;
+            let pill_h = 18.0;
+            let px = (peak_pt.x - pill_w * 0.5).clamp(plot.left(), (plot.right() - pill_w).max(plot.left()));
+            let py = (peak_pt.y - pill_h - 6.0).max(rect.top());
+            let pill_r = Rect::from_min_size(egui::Pos2::new(px, py), Vec2::new(pill_w, pill_h));
+            p.rect(
+                pill_r,
+                CornerRadius::same(9),
+                c.elevated,
+                Stroke::new(1.0, em.linear_multiply(0.7)),
+                egui::StrokeKind::Inside,
+            );
+            p.galley(
+                egui::Pos2::new(pill_r.left() + 6.0, pill_r.center().y - galley.size().y * 0.5),
+                galley,
+                c.foreground,
+            );
+        }
+    }
+
+    if !x_labels.is_empty() {
+        let count = x_labels.len();
+        for (i, lbl) in x_labels.iter().enumerate() {
+            let u = if count == 1 { 0.5 } else { i as f32 / (count - 1) as f32 };
+            let x = egui::lerp(plot.left() + 8.0..=plot.right() - 8.0, u);
+            p.text(
+                egui::Pos2::new(x, rect.bottom() - 8.0),
+                egui::Align2::CENTER_CENTER,
+                *lbl,
+                egui::FontId::proportional(10.5),
+                c.dim_foreground,
+            );
+        }
+    }
+}
+
+pub fn capsule_bar_chart(
+    ui: &mut egui::Ui,
+    items: &[(&str, f32)],
+    peak_label: &str,
+    height: f32,
+) {
+    let w = ui.available_width().max(120.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    if items.is_empty() {
+        return;
+    }
+    let p = ui.painter();
+    let c = colors();
+    let n = items.len().min(7);
+    let slice = &items[..n];
+    let peak_idx = slice
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.1.total_cmp(&b.1.1))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+
+    let pad_top = 20.0;
+    let pad_bot = 16.0;
+    let bar_zone = Rect::from_min_max(
+        egui::Pos2::new(rect.left() + 6.0, rect.top() + pad_top),
+        egui::Pos2::new(rect.right() - 6.0, (rect.bottom() - pad_bot).max(rect.top() + pad_top + 14.0)),
+    );
+    let col_w = bar_zone.width() / n as f32;
+    let cap_w = (col_w * 0.48).clamp(10.0, 18.0);
+    let peak_color = if is_light_mode() {
+        Color32::from_rgb(15, 23, 26)
+    } else {
+        Color32::WHITE
+    };
+
+    for (i, &(label, ratio)) in slice.iter().enumerate() {
+        let cx = bar_zone.left() + col_w * (i as f32 + 0.5);
+        // Subtle stem guide
+        let stem = Rect::from_center_size(
+            egui::Pos2::new(cx, bar_zone.center().y),
+            Vec2::new(3.0, bar_zone.height()),
+        );
+        p.rect_filled(stem, CornerRadius::same(2), c.elevated);
+
+        let bar_h = (bar_zone.height() * ratio.clamp(0.08, 1.0)).max(10.0);
+        let cap = Rect::from_min_max(
+            egui::Pos2::new(cx - cap_w * 0.5, bar_zone.bottom() - bar_h),
+            egui::Pos2::new(cx + cap_w * 0.5, bar_zone.bottom()),
+        );
+        let is_peak = i == peak_idx;
+        let fill = if is_peak { peak_color } else { c.primary };
+        p.rect_filled(cap, CornerRadius::same((cap_w * 0.5).round() as u8), fill);
+
+        if is_peak && !peak_label.is_empty() {
+            let dot_c = egui::Pos2::new(cx, cap.top() + 5.5);
+            p.circle_filled(dot_c, 2.5, c.primary);
+            let pill_y = (cap.top() - 18.0).max(rect.top());
+            let galley = p.layout_no_wrap(
+                peak_label.to_string(),
+                egui::FontId::proportional(10.0),
+                c.foreground,
+            );
+            let pw = galley.size().x + 10.0;
+            let px = (cx - pw * 0.5).clamp(rect.left(), (rect.right() - pw).max(rect.left()));
+            let pr = Rect::from_min_size(egui::Pos2::new(px, pill_y), Vec2::new(pw, 16.0));
+            p.rect(
+                pr,
+                CornerRadius::same(8),
+                c.elevated,
+                Stroke::new(1.0, c.border),
+                egui::StrokeKind::Inside,
+            );
+            p.galley(
+                egui::Pos2::new(pr.left() + 5.0, pr.center().y - galley.size().y * 0.5),
+                galley,
+                c.foreground,
+            );
+        }
+
+        if !label.is_empty() {
+            p.text(
+                egui::Pos2::new(cx, rect.bottom() - 6.0),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(9.5),
+                c.dim_foreground,
+            );
+        }
+    }
 }
 
 pub fn table_cell(

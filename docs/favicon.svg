@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="DiskManagement Database Icon">
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="#141820" stroke="#3B82F6" stroke-opacity="0.45" stroke-width="2"/>
-  <rect x="16" y="19" width="32" height="27" fill="#3B82F6"/>
-  <ellipse cx="32" cy="46" rx="16" ry="5" fill="#2563EB"/>
-  <ellipse cx="32" cy="19" rx="16" ry="5" fill="#60A5FA"/>
-  <ellipse cx="32" cy="29" rx="16.5" ry="3.8" fill="#141820"/>
-  <ellipse cx="32" cy="38" rx="16.5" ry="3.8" fill="#141820"/>
-  <circle cx="42" cy="34" r="1.4" fill="#EBF4FF"/>
-  <circle cx="42" cy="43" r="1.4" fill="#EBF4FF"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0E1113" stroke="#1ED760" stroke-opacity="0.55" stroke-width="2"/>
+  <rect x="16" y="19" width="32" height="27" fill="#1ED760"/>
+  <ellipse cx="32" cy="46" rx="16" ry="5" fill="#16A34A"/>
+  <ellipse cx="32" cy="19" rx="16" ry="5" fill="#4ADE80"/>
+  <ellipse cx="32" cy="29" rx="16.5" ry="3.8" fill="#0E1113"/>
+  <ellipse cx="32" cy="38" rx="16.5" ry="3.8" fill="#0E1113"/>
+  <circle cx="42" cy="34" r="1.4" fill="#ECFDF5"/>
+  <circle cx="42" cy="43" r="1.4" fill="#ECFDF5"/>
 </svg>
