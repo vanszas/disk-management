@@ -160,6 +160,7 @@ pub struct DiskApp {
     sidebar_compact: bool,
     app_theme: AppTheme,
     theme_applied: bool,
+    overview_growth_tf: crate::scanner::growth::GrowthTimeframe,
     visual_audit: Option<VisualAudit>,
 }
 
@@ -243,6 +244,7 @@ impl Default for DiskApp {
             sidebar_compact: false,
             app_theme: AppTheme::dark(),
             theme_applied: false,
+            overview_growth_tf: crate::scanner::growth::GrowthTimeframe::Monthly,
             visual_audit: None,
         }
     }
@@ -418,6 +420,7 @@ impl DiskApp {
         self.audit_loading = false;
         self.showing_saved_scan = false;
         self.performance.set_demo_sample();
+        self.growth_view.set_demo_series();
         self.report = Some(ScanReport {
             drives,
             scanned_drive: r"C:\".into(),
@@ -1653,6 +1656,8 @@ impl DiskApp {
                                 drill_stack: &mut self.drill_stack,
                                 pending_folder_recycle: &mut self.pending_folder_recycle,
                                 folder_input: &mut self.folder_input,
+                                growth_series: self.growth_view.series(),
+                                growth_timeframe: &mut self.overview_growth_tf,
                                 action_busy: self.action_busy,
                                 scanning: self.scanning,
                                 scan_label: scan_lbl,
@@ -1674,6 +1679,12 @@ impl DiskApp {
                         }
                         if out.on_open_ram {
                             self.active_tab = Tab::Ram;
+                        }
+                        if out.on_open_cleanup {
+                            self.active_tab = Tab::Junk;
+                        }
+                        if out.on_open_growth {
+                            self.active_tab = Tab::Growth;
                         }
                         if out.on_browse_folder {
                             crate::actions::spawn_pick_folder(self.action_tx.clone(), ctx.clone());

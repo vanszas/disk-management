@@ -6,14 +6,16 @@ use crate::models::{
     DriveInfo, FolderSize, JunkRisk, ScanMessage, ScanReport, StorageSnapshot, format_bytes,
 };
 use crate::safety::classify_path_safety;
+use crate::scanner::growth::{GrowthTimeframe, GrowthPoint, aggregate_series};
 use crate::scanner::snapshot::save_storage_snapshot;
+use crate::ui::icons::NavIcon;
 use crate::ui::performance_view::OverviewTelemetry;
 use crate::ui::theme::{
     BtnStyle, accent, animated_focus_row, area_trend_chart, bg_elevated, bg_surface, border,
     capsule_bar_chart, card_frame, donut_kpi_card, focus_bar_enabled, focus_bar_hud,
-    focus_bar_toggle, hero_card_frame, hero_pill_btn, is_light_mode, row_btn, row_even, row_odd,
-    status_badge, status_crit, status_safe, status_warn, table_cell, table_header_frame,
-    text_dim, text_muted, text_primary, toolbar_btn, truncate_middle,
+    focus_bar_toggle, hero_card_frame, hero_pill_btn, icon_circle, is_light_mode, row_btn,
+    row_even, row_odd, status_badge, status_crit, status_safe, status_warn, table_cell,
+    table_header_frame, text_dim, text_muted, text_primary, toolbar_btn, truncate_middle,
 };
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -29,6 +31,8 @@ pub struct OverviewState<'a> {
     pub drill_stack: &'a mut Vec<(PathBuf, Vec<FolderSize>)>,
     pub pending_folder_recycle: &'a mut Option<PathBuf>,
     pub folder_input: &'a mut String,
+    pub growth_series: &'a [GrowthPoint],
+    pub growth_timeframe: &'a mut GrowthTimeframe,
     pub action_busy: bool,
     pub scanning: bool,
     pub scan_label: &'a str,
@@ -46,6 +50,8 @@ pub struct OverviewOut {
     pub on_submit_folder_input: bool,
     pub on_open_perf: bool,
     pub on_open_ram: bool,
+    pub on_open_cleanup: bool,
+    pub on_open_growth: bool,
 }
 
 pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewOut {
@@ -270,70 +276,133 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         });
     };
 
-    let render_trend_card = |ui: &mut egui::Ui, min_h: f32| {
+    let selected_used_bytes: Option<u64> = state
+        .drives
+        .iter()
+        .find(|d| state.selected_drive.get(..1) == Some(d.letter.as_str()))
+        .map(|d| d.used_bytes)
+        .or_else(|| state.report.map(|r| r.total_scanned_bytes));
+    let growth_series = state.growth_series;
+
+    let render_trend_card = |ui: &mut egui::Ui, min_h: f32, tf: &mut GrowthTimeframe, out: &mut OverviewOut| {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(min_h);
+            let chart = aggregate_series(
+                growth_series,
+                *tf,
+                selected_used_bytes,
+                chrono::Local::now().date_naive(),
+            );
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Folder Distribution")
-                        .size(14.0)
-                        .strong()
-                        .color(text_primary()),
-                );
+                icon_circle(ui, 22.0, NavIcon::Growth, accent());
+                ui.add_space(5.0);
+                let title_resp = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new("Usage Growth")
+                                .size(14.0)
+                                .strong()
+                                .color(text_primary()),
+                        )
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_text("Open Growth & Alerts");
+                if title_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if title_resp.clicked() {
+                    out.on_open_growth = true;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(rep) = state.report {
-                        status_badge(
-                            ui,
-                            &format!("{} folders", rep.top_folders.len()),
-                            status_safe(),
-                        );
-                    } else {
-                        status_badge(ui, "Ready", text_muted());
-                    }
+                    egui::ComboBox::from_id_salt("overview_growth_tf")
+                        .selected_text(tf.label())
+                        .width(74.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(tf, GrowthTimeframe::Weekly, GrowthTimeframe::Weekly.label());
+                            ui.selectable_value(tf, GrowthTimeframe::Monthly, GrowthTimeframe::Monthly.label());
+                            ui.selectable_value(tf, GrowthTimeframe::Yearly, GrowthTimeframe::Yearly.label());
+                        });
                 });
             });
 
-            if let Some(rep) = state.report
-                && !rep.top_folders.is_empty()
-            {
-                let top = &rep.top_folders[..rep.top_folders.len().min(6)];
-                let max_b = top.first().map(|f| f.size_bytes.max(1)).unwrap_or(1) as f32;
-                // Wave-arrange folder ratios so the largest folder peaks naturally near the middle
-                let wave_order = [3usize, 1, 0, 2, 4, 5];
-                let mut vals = Vec::new();
-                let mut lbls = Vec::new();
-                for &idx in &wave_order {
-                    if let Some(f) = top.get(idx) {
-                        vals.push((f.size_bytes as f32 / max_b).clamp(0.10, 1.0));
-                        lbls.push(short_label(&f.name, 5));
-                    }
-                }
-                if vals.len() < 2 {
-                    vals = vec![0.35, vals.first().copied().unwrap_or(0.9), 0.25];
-                }
-                let ref_lbls: Vec<&str> = lbls.iter().map(String::as_str).collect();
-                let peak_str = format_bytes(top[0].size_bytes);
-                ui.add_space(4.0);
-                area_trend_chart(ui, &vals, &ref_lbls, &peak_str, (min_h - 38.0).max(96.0));
-            } else {
-                let vals = if state.telemetry.ram_history.len() >= 2 {
-                    state.telemetry.ram_history.clone()
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if let Some(delta) = chart.delta_bytes {
+                    let sign = if delta >= 0 { "+" } else { "-" };
+                    let abs = delta.unsigned_abs() as u64;
+                    let col = if delta > 0 { status_warn() } else { status_safe() };
+                    let delta_pct = chart
+                        .points
+                        .first()
+                        .filter(|p| p.1 > 0)
+                        .map(|p| (delta as f64 / p.1 as f64) * 100.0);
+                    let badge_txt = match delta_pct {
+                        Some(pct) => format!("{sign}{} ({sign}{:.1}%)", format_bytes(abs), pct.abs()),
+                        None => format!("{sign}{}", format_bytes(abs)),
+                    };
+                    status_badge(ui, &badge_txt, col);
+                    let period_lbl = match *tf {
+                        GrowthTimeframe::Weekly => "7d trend",
+                        GrowthTimeframe::Monthly => "30d trend",
+                        GrowthTimeframe::Yearly => "12m trend",
+                    };
+                    ui.label(
+                        RichText::new(format!("{period_lbl} · {} pts", chart.snapshot_count))
+                            .size(10.5)
+                            .color(text_muted()),
+                    );
+                } else if !chart.points.is_empty() {
+                    status_badge(
+                        ui,
+                        &format!("{} snap", chart.snapshot_count.max(chart.points.len())),
+                        accent(),
+                    );
+                    ui.label(
+                        RichText::new("Scan across days for delta")
+                            .size(10.5)
+                            .color(text_muted()),
+                    );
                 } else {
-                    vec![0.35, 0.48, 0.62, 0.56, 0.72, 0.64]
-                };
-                let peak = state
-                    .telemetry
-                    .ram_used
-                    .map(format_bytes)
-                    .unwrap_or_else(|| "Live".into());
-                ui.add_space(4.0);
+                    status_badge(ui, "No history", text_muted());
+                }
+            });
+
+            ui.add_space(4.0);
+            let chart_h = (min_h - 62.0).max(82.0);
+            if !chart.points.is_empty() {
+                let min_b = chart.points.iter().map(|(_, b, _)| *b).min().unwrap_or(0);
+                let max_b = chart.points.iter().map(|(_, b, _)| *b).max().unwrap_or(0);
+                let span = max_b.saturating_sub(min_b);
+                let pts: Vec<(String, f32, String)> = chart
+                    .points
+                    .iter()
+                    .map(|(lbl, b, callout)| {
+                        let norm = if span == 0 {
+                            0.55
+                        } else {
+                            0.20 + 0.75 * ((b.saturating_sub(min_b)) as f32 / span as f32)
+                        };
+                        (lbl.clone(), norm, callout.clone())
+                    })
+                    .collect();
                 area_trend_chart(
                     ui,
-                    &vals,
-                    &["-50s", "-30s", "Peak", "-10s", "Now"],
-                    &peak,
-                    (min_h - 38.0).max(96.0),
+                    ui.make_persistent_id("overview_usage_growth_chart"),
+                    &pts,
+                    chart_h,
+                );
+            } else {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), chart_h),
+                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                    |ui| {
+                        ui.label(
+                            RichText::new("Run a scan to capture today's usage baseline")
+                                .size(11.5)
+                                .color(text_muted()),
+                        );
+                    },
                 );
             }
         });
@@ -344,6 +413,8 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
             ui.set_width(ui.available_width());
             ui.set_min_height(min_h);
             ui.horizontal(|ui| {
+                icon_circle(ui, 22.0, NavIcon::DiskUsage, accent());
+                ui.add_space(5.0);
                 ui.label(
                     RichText::new("Your Drives")
                         .size(14.0)
@@ -371,17 +442,31 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 } else {
                     accent()
                 };
-                let tile = egui::Frame::new()
-                    .fill(if is_sel {
-                        if light {
-                            Color32::from_rgb(236, 253, 245)
-                        } else {
-                            Color32::from_rgb(17, 36, 25)
-                        }
+                let tile_id = ui.make_persistent_id(("overview_drive_tile", &d.letter));
+                let was_hovered = ui.ctx().data(|data| data.get_temp::<bool>(tile_id).unwrap_or(false));
+                let hover_t = ui.ctx().animate_bool_with_time(tile_id, was_hovered, 0.14);
+                let base_fill = if is_sel {
+                    if light {
+                        Color32::from_rgb(236, 253, 245)
                     } else {
-                        bg_elevated()
-                    })
-                    .stroke(Stroke::new(1.0, if is_sel { accent() } else { border() }))
+                        Color32::from_rgb(17, 36, 25)
+                    }
+                } else {
+                    bg_elevated()
+                };
+                let target_border = accent();
+                let base_border = if is_sel { accent() } else { border() };
+                let lerp_u8 = |a: u8, b: u8, t: f32| -> u8 {
+                    ((a as f32) + ((b as f32) - (a as f32)) * t).round().clamp(0.0, 255.0) as u8
+                };
+                let stroke_col = Color32::from_rgb(
+                    lerp_u8(base_border.r(), target_border.r(), hover_t * 0.65),
+                    lerp_u8(base_border.g(), target_border.g(), hover_t * 0.65),
+                    lerp_u8(base_border.b(), target_border.b(), hover_t * 0.65),
+                );
+                let tile = egui::Frame::new()
+                    .fill(base_fill)
+                    .stroke(Stroke::new(if is_sel || hover_t > 0.25 { 1.25 } else { 1.0 }, stroke_col))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::symmetric(10, 7));
 
@@ -422,6 +507,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                     ui.painter().rect_filled(fl, CornerRadius::same(2), bar_col);
                 });
                 let clicked = resp.response.interact(Sense::click());
+                ui.ctx().data_mut(|data| data.insert_temp(tile_id, clicked.hovered()));
                 if clicked.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -455,7 +541,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 |ui| {
                     ui.set_min_width(w1);
                     ui.set_max_width(w1);
-                    render_trend_card(ui, hero_h);
+                    render_trend_card(ui, hero_h, state.growth_timeframe, &mut out);
                 },
             );
             ui.allocate_ui_with_layout(
@@ -473,11 +559,11 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         ui.add_space(8.0);
         if avail_w >= 580.0 {
             ui.columns(2, |cols| {
-                render_trend_card(&mut cols[0], 172.0);
+                render_trend_card(&mut cols[0], 172.0, state.growth_timeframe, &mut out);
                 render_drives_card(&mut cols[1], 172.0, state.selected_drive);
             });
         } else {
-            render_trend_card(ui, 160.0);
+            render_trend_card(ui, 160.0, state.growth_timeframe, &mut out);
             ui.add_space(8.0);
             render_drives_card(ui, 140.0, state.selected_drive);
         }
@@ -584,6 +670,8 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 .data_mut(|d| d.get_temp::<bool>(rb_confirm_id).unwrap_or(false));
 
             ui.horizontal(|ui| {
+                icon_circle(ui, 22.0, NavIcon::Cleanup, status_safe());
+                ui.add_space(5.0);
                 ui.label(
                     RichText::new("Reclaimable")
                         .size(13.0)
@@ -620,16 +708,26 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 bars.push(("Bin".to_string(), rb_bytes.max(1)));
             }
             let max_bar = bars.iter().map(|(_, s)| *s).max().unwrap_or(1).max(1) as f32;
-            let bar_pairs: Vec<(&str, f32)> = bars
+            let bar_items: Vec<(&str, f32, String)> = bars
                 .iter()
-                .map(|(lbl, sz)| (lbl.as_str(), *sz as f32 / max_bar))
+                .map(|(lbl, sz)| {
+                    (
+                        lbl.as_str(),
+                        (*sz as f32 / max_bar).clamp(0.08, 1.0),
+                        format!("{} · {}", lbl, format_bytes(*sz)),
+                    )
+                })
                 .collect();
-            let peak_lbl = bars
-                .iter()
-                .max_by_key(|(_, s)| *s)
-                .map(|(_, s)| format_bytes(*s))
-                .unwrap_or_default();
-            capsule_bar_chart(ui, &bar_pairs, &peak_lbl, 66.0);
+            if capsule_bar_chart(
+                ui,
+                ui.make_persistent_id("overview_reclaim_bars"),
+                &bar_items,
+                66.0,
+            )
+            .is_some()
+            {
+                out.on_open_cleanup = true;
+            }
 
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -694,7 +792,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         ui.columns(3, |cols| {
             if donut_kpi_card(
                 &mut cols[0],
-                "GPU",
+                NavIcon::GpuVram,
                 "GPU & CPU Compute",
                 &gpu_or_cpu_val,
                 &cpu_gpu_detail,
@@ -707,7 +805,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
             }
             if donut_kpi_card(
                 &mut cols[1],
-                "MEM",
+                NavIcon::Ram,
                 "Memory & VRAM",
                 &ram_val,
                 &vram_str,
@@ -724,7 +822,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         ui.columns(2, |cols| {
             if donut_kpi_card(
                 &mut cols[0],
-                "GPU",
+                NavIcon::GpuVram,
                 "GPU & CPU Compute",
                 &gpu_or_cpu_val,
                 &cpu_gpu_detail,
@@ -737,7 +835,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
             }
             if donut_kpi_card(
                 &mut cols[1],
-                "MEM",
+                NavIcon::Ram,
                 "Memory & VRAM",
                 &ram_val,
                 &vram_str,
@@ -754,7 +852,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
     } else {
         if donut_kpi_card(
             ui,
-            "GPU",
+            NavIcon::GpuVram,
             "GPU & CPU Compute",
             &gpu_or_cpu_val,
             &cpu_gpu_detail,
@@ -768,7 +866,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         ui.add_space(6.0);
         if donut_kpi_card(
             ui,
-            "MEM",
+            NavIcon::Ram,
             "Memory & VRAM",
             &ram_val,
             &vram_str,
@@ -789,6 +887,8 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
+            icon_circle(ui, 22.0, NavIcon::DiskUsage, accent());
+            ui.add_space(4.0);
             ui.label(
                 RichText::new("Top Folders")
                     .size(15.0)

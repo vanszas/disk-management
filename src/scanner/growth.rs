@@ -1,4 +1,4 @@
-use chrono::{Days, NaiveDate};
+use chrono::{Datelike, Days, NaiveDate};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -84,6 +84,12 @@ fn write_capture(dir: &Path, day: NaiveDate, capture: &Capture) -> io::Result<()
         for (old_day, path) in snapshots(dir)? {
             if old_day < cutoff {
                 let _ = fs::remove_file(path);
+            }
+        }
+    }
+    if let Some(year_cutoff) = day.checked_sub_days(Days::new(365)) {
+        for old_day in summary_dates(dir)? {
+            if old_day < year_cutoff {
                 let _ = fs::remove_file(summary_path(dir, old_day));
             }
         }
@@ -392,6 +398,54 @@ mod tests {
             assert_eq!(report.skipped, 2);
         }
     }
+
+    #[test]
+    fn aggregate_series_groups_weekly_monthly_and_yearly_buckets() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        let gib = 1024 * 1024 * 1024u64;
+        let pts = vec![
+            GrowthPoint {
+                date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+                used_bytes: 400 * gib,
+                free_bytes: None,
+            },
+            GrowthPoint {
+                date: NaiveDate::from_ymd_opt(2026, 6, 20).unwrap(),
+                used_bytes: 490 * gib,
+                free_bytes: None,
+            },
+            GrowthPoint {
+                date: NaiveDate::from_ymd_opt(2026, 11, 3).unwrap(),
+                used_bytes: 580 * gib,
+                free_bytes: None,
+            },
+            GrowthPoint {
+                date: NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(),
+                used_bytes: 598 * gib,
+                free_bytes: None,
+            },
+            GrowthPoint {
+                date: NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+                used_bytes: 612 * gib,
+                free_bytes: None,
+            },
+        ];
+
+        let weekly = aggregate_series(&pts, GrowthTimeframe::Weekly, None, today);
+        assert_eq!(weekly.points.len(), 2);
+        assert_eq!(weekly.delta_bytes, Some((14 * gib) as i64));
+
+        let monthly = aggregate_series(&pts, GrowthTimeframe::Monthly, None, today);
+        assert_eq!(monthly.points.len(), 3);
+        assert_eq!(monthly.delta_bytes, Some((32 * gib) as i64));
+
+        let yearly = aggregate_series(&pts, GrowthTimeframe::Yearly, None, today);
+        assert_eq!(yearly.points.len(), 3);
+        assert_eq!(yearly.points[0].0, "Jan");
+        assert_eq!(yearly.points[1].0, "Jun");
+        assert_eq!(yearly.points[2].0, "Nov");
+        assert_eq!(yearly.delta_bytes, Some((212 * gib) as i64));
+    }
 }
 
 #[derive(Clone, Default)]
@@ -469,10 +523,214 @@ pub fn range(
 #[derive(Default, Serialize, Deserialize)]
 struct DailySummary {
     free: Option<u64>,
+    #[serde(default)]
+    total_bytes: u64,
     folders: BTreeMap<PathBuf, u64>,
     watched: BTreeMap<PathBuf, u64>,
     #[serde(default)]
     files: BTreeMap<PathBuf, u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrowthTimeframe {
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+impl GrowthTimeframe {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Weekly => "Week",
+            Self::Monthly => "Month",
+            Self::Yearly => "Year",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrowthPoint {
+    pub date: NaiveDate,
+    pub used_bytes: u64,
+    pub free_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GrowthChartData {
+    pub points: Vec<(String, u64, String)>,
+    pub delta_bytes: Option<i64>,
+    pub snapshot_count: usize,
+}
+
+fn summary_dates(dir: &Path) -> io::Result<Vec<NaiveDate>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut dates = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".summary.json"))
+            && let Ok(day) = NaiveDate::parse_from_str(stem, "%Y-%m-%d")
+        {
+            dates.push(day);
+        }
+    }
+    dates.sort_unstable();
+    Ok(dates)
+}
+
+pub fn load_series(root: &Path, fast: bool) -> io::Result<Vec<GrowthPoint>> {
+    for mode in [fast, !fast] {
+        let dir = directory(root, mode);
+        let dates = summary_dates(&dir)?;
+        if dates.is_empty() {
+            continue;
+        }
+        let mut points = Vec::with_capacity(dates.len());
+        for day in dates {
+            if let Ok(bytes) = fs::read(summary_path(&dir, day))
+                && let Ok(summary) = serde_json::from_slice::<DailySummary>(&bytes)
+            {
+                let folder_sum = summary.folders.values().copied().fold(0, u64::saturating_add);
+                let used_bytes = summary.total_bytes.max(folder_sum);
+                points.push(GrowthPoint {
+                    date: day,
+                    used_bytes,
+                    free_bytes: summary.free,
+                });
+            }
+        }
+        if !points.is_empty() {
+            return Ok(points);
+        }
+    }
+    Ok(Vec::new())
+}
+
+pub fn aggregate_series(
+    points: &[GrowthPoint],
+    timeframe: GrowthTimeframe,
+    current_used_bytes: Option<u64>,
+    today: NaiveDate,
+) -> GrowthChartData {
+    let cutoff = match timeframe {
+        GrowthTimeframe::Weekly => today.checked_sub_days(Days::new(7)).unwrap_or(NaiveDate::MIN),
+        GrowthTimeframe::Monthly => today.checked_sub_days(Days::new(30)).unwrap_or(NaiveDate::MIN),
+        GrowthTimeframe::Yearly => today.checked_sub_days(Days::new(365)).unwrap_or(NaiveDate::MIN),
+    };
+    let mut filtered: Vec<GrowthPoint> = points
+        .iter()
+        .filter(|p| p.date >= cutoff && p.date <= today)
+        .cloned()
+        .collect();
+    if let Some(cur) = current_used_bytes
+        && cur > 0
+        && filtered.last().is_none_or(|last| last.date < today)
+    {
+        filtered.push(GrowthPoint {
+            date: today,
+            used_bytes: cur,
+            free_bytes: None,
+        });
+    }
+
+    let snapshot_count = points.iter().filter(|p| p.date >= cutoff && p.date <= today).count();
+    let raw_delta = if filtered.len() >= 2 && snapshot_count >= 1 {
+        let first = filtered.first().unwrap().used_bytes as i128;
+        let last = filtered.last().unwrap().used_bytes as i128;
+        Some((last - first).clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+    } else {
+        None
+    };
+
+    let chart_points: Vec<(String, u64, String)> = match timeframe {
+        GrowthTimeframe::Weekly => {
+            let start_idx = filtered.len().saturating_sub(7);
+            filtered[start_idx..]
+                .iter()
+                .map(|p| {
+                    let lbl = p.date.format("%a").to_string();
+                    let detail = format!(
+                        "{} · {}",
+                        p.date.format("%b %d"),
+                        crate::models::format_bytes(p.used_bytes)
+                    );
+                    (lbl, p.used_bytes, detail)
+                })
+                .collect()
+        }
+        GrowthTimeframe::Monthly => {
+            // Bucket into ~5-day intervals or show each saved day up to 8 points
+            if filtered.len() <= 8 {
+                filtered
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.date.format("%b %d").to_string(),
+                            p.used_bytes,
+                            format!(
+                                "{} · {}",
+                                p.date.format("%b %d"),
+                                crate::models::format_bytes(p.used_bytes)
+                            ),
+                        )
+                    })
+                    .collect()
+            } else {
+                let mut buckets: BTreeMap<i64, GrowthPoint> = BTreeMap::new();
+                for p in &filtered {
+                    let key = (p.date - cutoff).num_days() / 5;
+                    buckets.insert(key, p.clone());
+                }
+                buckets
+                    .into_values()
+                    .map(|p| {
+                        (
+                            p.date.format("%b %d").to_string(),
+                            p.used_bytes,
+                            format!(
+                                "{} · {}",
+                                p.date.format("%b %d"),
+                                crate::models::format_bytes(p.used_bytes)
+                            ),
+                        )
+                    })
+                    .collect()
+            }
+        }
+        GrowthTimeframe::Yearly => {
+            let mut by_month: BTreeMap<(i32, u32), GrowthPoint> = BTreeMap::new();
+            for p in &filtered {
+                by_month.insert((p.date.year(), p.date.month()), p.clone());
+            }
+            by_month
+                .into_values()
+                .map(|p| {
+                    (
+                        p.date.format("%b").to_string(),
+                        p.used_bytes,
+                        format!(
+                            "{} {} · {}",
+                            p.date.format("%b"),
+                            p.date.year(),
+                            crate::models::format_bytes(p.used_bytes)
+                        ),
+                    )
+                })
+                .collect()
+        }
+    };
+
+    GrowthChartData {
+        points: chart_points,
+        delta_bytes: raw_delta,
+        snapshot_count,
+    }
 }
 
 #[derive(Default)]
@@ -494,8 +752,10 @@ pub fn save_summary(root: &Path, fast: bool, date: NaiveDate, capture: &Capture)
         .into_iter()
         .filter(|watch| crate::storage::inside(&watch.folder, root))
         .collect();
+    let total_bytes = capture.files.values().copied().fold(0, u64::saturating_add);
     let mut summary = DailySummary {
         free: capture.free_bytes,
+        total_bytes,
         ..Default::default()
     };
     for watch in &watches {

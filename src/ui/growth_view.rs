@@ -10,6 +10,7 @@ struct History {
     reports: Vec<Report>,
     dates: Vec<chrono::NaiveDate>,
     trends: growth::Trends,
+    series: Vec<growth::GrowthPoint>,
 }
 
 type LoadResult = Result<Option<History>, String>;
@@ -34,6 +35,7 @@ pub struct GrowthView {
     processes: Option<Receiver<Result<Vec<String>, String>>>,
     process_started: Option<std::time::Instant>,
     process_result: Option<Result<Vec<String>, String>>,
+    demo_series: Vec<growth::GrowthPoint>,
 }
 
 impl Default for GrowthView {
@@ -58,6 +60,7 @@ impl Default for GrowthView {
             processes: None,
             process_started: None,
             process_result: None,
+            demo_series: Vec::new(),
         }
     }
 }
@@ -65,6 +68,48 @@ impl Default for GrowthView {
 impl GrowthView {
     pub fn is_busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub fn series(&self) -> &[growth::GrowthPoint] {
+        if !self.demo_series.is_empty() {
+            &self.demo_series
+        } else if let Some(Ok(Some(history))) = &self.result {
+            &history.series
+        } else {
+            &[]
+        }
+    }
+
+    pub fn set_demo_series(&mut self) {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let today = chrono::Local::now().date_naive();
+        let offsets = [
+            (270, 488),
+            (210, 512),
+            (150, 535),
+            (90, 548),
+            (60, 562),
+            (30, 578),
+            (24, 582),
+            (18, 591),
+            (12, 586),
+            (6, 601),
+            (3, 605),
+            (1, 609),
+            (0, 612),
+        ];
+        self.demo_series = offsets
+            .into_iter()
+            .filter_map(|(days_ago, used_gib)| {
+                today
+                    .checked_sub_days(chrono::Days::new(days_ago))
+                    .map(|date| growth::GrowthPoint {
+                        date,
+                        used_bytes: used_gib * GIB,
+                        free_bytes: Some((930 - used_gib) * GIB),
+                    })
+            })
+            .collect();
     }
 
     pub fn invalidate(&mut self) {
@@ -119,11 +164,13 @@ impl GrowthView {
                     };
                     let dates = growth::dates(&root, source_fast)?;
                     let trends = growth::trends(&root, source_fast).unwrap_or_default();
+                    let series = growth::load_series(&root, source_fast).unwrap_or_default();
                     Ok(Some(History {
                         source_fast,
                         reports,
                         dates,
                         trends,
+                        series,
                     }))
                 })();
                 let _ = tx.send(result.map_err(|err| err.to_string()));

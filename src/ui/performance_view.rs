@@ -117,7 +117,6 @@ pub struct OverviewTelemetry {
     pub vram_total: Option<u64>,
     pub ram_used: Option<u64>,
     pub ram_total: Option<u64>,
-    pub ram_history: Vec<f32>,
 }
 
 impl PerformanceView {
@@ -154,11 +153,6 @@ impl PerformanceView {
             .adapters
             .iter()
             .max_by_key(|a| (a.dedicated.unwrap_or(0), a.dedicated_capacity.unwrap_or(0)));
-        let ram_history = self
-            .history
-            .iter()
-            .filter_map(|p| p.ram.map(|v| (v as f32 / 100.0).clamp(0.05, 1.0)))
-            .collect();
         OverviewTelemetry {
             cpu_pct: self.sample.cpu.map(|v| v as f32),
             cpu_name: self.sample.cpu_name.clone(),
@@ -168,7 +162,6 @@ impl PerformanceView {
             vram_total: adapter.and_then(|a| a.dedicated_capacity),
             ram_used: self.sample.ram_used,
             ram_total: self.sample.ram_total,
-            ram_history,
         }
     }
 

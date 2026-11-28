@@ -868,9 +868,28 @@ pub fn animated_focus_row(
     (inner.response, hovered)
 }
 
+pub fn icon_circle(
+    ui: &mut egui::Ui,
+    diameter: f32,
+    icon: crate::ui::icons::NavIcon,
+    color: Color32,
+) {
+    let (br, _) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30);
+    let border_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 85);
+    ui.painter().circle(
+        br.center(),
+        diameter * 0.5,
+        bg,
+        Stroke::new(1.0, border_col),
+    );
+    let icon_rect = Rect::from_center_size(br.center(), Vec2::splat(diameter * 0.52));
+    crate::ui::icons::draw_nav_icon(ui.painter(), icon_rect, icon, color);
+}
+
 pub fn donut_kpi_card(
     ui: &mut egui::Ui,
-    tag: &str,
+    icon: crate::ui::icons::NavIcon,
     title: &str,
     value: &str,
     detail: &str,
@@ -878,7 +897,27 @@ pub fn donut_kpi_card(
     ring_color: Color32,
 ) -> egui::Response {
     let c = colors();
-    let resp = card_frame()
+    let card_id = ui.make_persistent_id(("donut_kpi_card", title));
+    let prev_rect = ui.ctx().data_mut(|d| d.get_temp::<Rect>(card_id));
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let hovered_prev = prev_rect
+        .is_some_and(|r| pointer_pos.is_some_and(|p| r.intersect(ui.clip_rect()).contains(p)));
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(card_id.with("hover_t"), hovered_prev, 0.14);
+
+    let card_fill = lerp_color(c.surface, c.elevated, t * 0.55);
+    let border_col = lerp_color(
+        c.border,
+        Color32::from_rgba_unmultiplied(ring_color.r(), ring_color.g(), ring_color.b(), 175),
+        t,
+    );
+
+    let frame_resp = egui::Frame::new()
+        .fill(card_fill)
+        .stroke(Stroke::new(1.0, border_col))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(88.0);
@@ -892,18 +931,26 @@ pub fn donut_kpi_card(
                         ui.set_min_width(left_w);
                         ui.set_max_width(left_w);
                         ui.horizontal(|ui| {
-                            let badge_bg =
-                                Color32::from_rgba_unmultiplied(ring_color.r(), ring_color.g(), ring_color.b(), 30);
-                            let (br, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                            ui.painter().circle_filled(br.center(), 11.0, badge_bg);
-                            ui.painter().text(
-                                br.center(),
-                                egui::Align2::CENTER_CENTER,
-                                tag,
-                                egui::FontId::proportional(9.5),
-                                ring_color,
+                            icon_circle(ui, 24.0, icon, ring_color);
+                            ui.label(
+                                RichText::new(title)
+                                    .size(12.5)
+                                    .color(lerp_color(c.muted_foreground, c.foreground, t * 0.5)),
                             );
-                            ui.label(RichText::new(title).size(12.5).color(c.muted_foreground));
+                            if t > 0.05 {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let cue_col = Color32::from_rgba_unmultiplied(
+                                            ring_color.r(),
+                                            ring_color.g(),
+                                            ring_color.b(),
+                                            (230.0 * t).round() as u8,
+                                        );
+                                        ui.label(RichText::new("Inspect ›").size(10.5).color(cue_col));
+                                    },
+                                );
+                            }
                         });
                         ui.add_space(6.0);
                         ui.add(
@@ -928,12 +975,30 @@ pub fn donut_kpi_card(
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let pct_lbl = format!("{:.0}%", (ratio.clamp(0.0, 1.0) * 100.0).round());
+                    let ring_c = ui.cursor();
+                    if t > 0.02 {
+                        let center = egui::Pos2::new(ring_c.right() - gauge_sz * 0.5, ring_c.top() + gauge_sz * 0.5);
+                        ui.painter().circle_stroke(
+                            center,
+                            gauge_sz * 0.46,
+                            Stroke::new(
+                                10.0,
+                                Color32::from_rgba_unmultiplied(
+                                    ring_color.r(),
+                                    ring_color.g(),
+                                    ring_color.b(),
+                                    (42.0 * t).round() as u8,
+                                ),
+                            ),
+                        );
+                    }
                     donut_gauge(ui, gauge_sz, ratio, ring_color, &pct_lbl);
                 });
             });
         })
-        .response
-        .interact(Sense::click());
+        .response;
+    ui.ctx().data_mut(|d| d.insert_temp(card_id, frame_resp.rect));
+    let resp = frame_resp.interact(Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -942,57 +1007,63 @@ pub fn donut_kpi_card(
 
 pub fn area_trend_chart(
     ui: &mut egui::Ui,
-    values: &[f32],
-    x_labels: &[&str],
-    peak_label: &str,
+    id: egui::Id,
+    points: &[(String, f32, String)],
     height: f32,
 ) {
     let w = ui.available_width().max(120.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
     let p = ui.painter();
     let c = colors();
-    let pad_top = 22.0;
-    let pad_bot = if x_labels.is_empty() { 8.0 } else { 20.0 };
-    let pad_x = 10.0;
+    let pad_top = 24.0;
+    let has_labels = points.iter().any(|(l, _, _)| !l.is_empty());
+    let pad_bot = if has_labels { 20.0 } else { 8.0 };
+    let pad_x = 12.0;
     let plot = Rect::from_min_max(
         egui::Pos2::new(rect.left() + pad_x, rect.top() + pad_top),
-        egui::Pos2::new(rect.right() - pad_x, (rect.bottom() - pad_bot).max(rect.top() + pad_top + 16.0)),
+        egui::Pos2::new(
+            rect.right() - pad_x,
+            (rect.bottom() - pad_bot).max(rect.top() + pad_top + 16.0),
+        ),
     );
 
-    // Subtle horizontal grid guidelines
-    for t in [0.25f32, 0.55, 0.85] {
+    for t in [0.20f32, 0.52, 0.84] {
         let gy = egui::lerp(plot.top()..=plot.bottom(), t);
         p.line_segment(
             [egui::Pos2::new(plot.left(), gy), egui::Pos2::new(plot.right(), gy)],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(c.border.r(), c.border.g(), c.border.b(), 140)),
+            Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(c.border.r(), c.border.g(), c.border.b(), 135),
+            ),
         );
     }
 
-    let pts_src: Vec<f32> = if values.len() >= 2 {
-        values.iter().map(|v| v.clamp(0.05, 1.0)).collect()
+    let pts_norm: Vec<f32> = if points.len() >= 2 {
+        points.iter().map(|(_, v, _)| v.clamp(0.08, 1.0)).collect()
+    } else if points.len() == 1 {
+        let v = points[0].1.clamp(0.15, 0.85);
+        vec![v, v]
     } else {
-        vec![0.35, 0.52, 0.44, 0.82, 0.64, 0.48]
+        vec![0.45, 0.45]
     };
 
-    // Catmull-Rom-style smooth interpolation across 44 samples
     let samples = 44usize;
     let mut curve: Vec<egui::Pos2> = Vec::with_capacity(samples + 1);
-    let n = pts_src.len();
+    let n = pts_norm.len();
     for s in 0..=samples {
         let u = s as f32 / samples as f32;
         let scaled = u * (n - 1) as f32;
         let i = (scaled.floor() as usize).min(n - 2);
         let t = scaled - i as f32;
         let smooth_t = t * t * (3.0 - 2.0 * t);
-        let y_norm = pts_src[i] * (1.0 - smooth_t) + pts_src[i + 1] * smooth_t;
+        let y_norm = pts_norm[i] * (1.0 - smooth_t) + pts_norm[i + 1] * smooth_t;
         let x = egui::lerp(plot.left()..=plot.right(), u);
         let y = egui::lerp(plot.bottom()..=plot.top(), y_norm);
         curve.push(egui::Pos2::new(x, y));
     }
 
-    // Translucent emerald vertical gradient area fill
     let em = c.primary;
-    let top_fill = Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 88);
+    let top_fill = Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 90);
     let bot_fill = Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 0);
     let mut mesh = egui::Mesh::default();
     for (idx, &pt) in curve.iter().enumerate() {
@@ -1005,36 +1076,94 @@ pub fn area_trend_chart(
         }
     }
     p.add(egui::Shape::mesh(std::sync::Arc::new(mesh)));
-
-    // Crisp smooth stroke on top
     p.add(egui::Shape::line(curve.clone(), Stroke::new(2.2, em)));
 
-    // Peak highlight marker + floating callout badge
-    if let Some(&peak_pt) = curve.iter().min_by(|a, b| a.y.total_cmp(&b.y)) {
+    // Subtle node dots along the series
+    let src_len = points.len().max(1);
+    let mut src_coords: Vec<egui::Pos2> = Vec::with_capacity(src_len);
+    for idx in 0..src_len {
+        let u = if src_len == 1 {
+            0.5
+        } else {
+            idx as f32 / (src_len - 1) as f32
+        };
+        let x = egui::lerp(plot.left()..=plot.right(), u);
+        let y_norm = if idx < points.len() {
+            points[idx].1.clamp(0.08, 1.0)
+        } else {
+            0.45
+        };
+        let y = egui::lerp(plot.bottom()..=plot.top(), y_norm);
+        src_coords.push(egui::Pos2::new(x, y));
         p.circle_filled(
-            peak_pt,
+            egui::Pos2::new(x, y),
+            2.2,
+            Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 145),
+        );
+    }
+
+    // Cursor hover -> nearest data point, default -> peak/latest
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let hovered_idx = pointer_pos.and_then(|pos| {
+        if rect.intersect(ui.clip_rect()).contains(pos) && !src_coords.is_empty() {
+            src_coords
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1.x - pos.x).abs().total_cmp(&(b.1.x - pos.x).abs()))
+                .map(|(i, _)| i)
+        } else {
+            None
+        }
+    });
+    let active_idx = hovered_idx.unwrap_or_else(|| src_coords.len().saturating_sub(1));
+
+    if let Some(&target_pt) = src_coords.get(active_idx) {
+        let rel_x = (target_pt.x - plot.left()) / plot.width().max(1.0);
+        let rel_y = (target_pt.y - plot.top()) / plot.height().max(1.0);
+        let anim_rx = ui.ctx().animate_value_with_time(id.with("cx"), rel_x, 0.10);
+        let anim_ry = ui.ctx().animate_value_with_time(id.with("cy"), rel_y, 0.10);
+        let marker = egui::Pos2::new(
+            plot.left() + anim_rx * plot.width(),
+            plot.top() + anim_ry * plot.height(),
+        );
+
+        if hovered_idx.is_some() {
+            p.line_segment(
+                [marker, egui::Pos2::new(marker.x, plot.bottom())],
+                Stroke::new(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 120),
+                ),
+            );
+        }
+
+        p.circle_filled(
+            marker,
             7.5,
             Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), 55),
         );
-        p.circle_filled(peak_pt, 4.0, Color32::WHITE);
-        p.circle_stroke(peak_pt, 4.0, Stroke::new(2.0, em));
+        p.circle_filled(marker, 4.0, Color32::WHITE);
+        p.circle_stroke(marker, 4.0, Stroke::new(2.0, em));
 
-        if !peak_label.is_empty() {
+        if let Some((_, _, callout)) = points.get(active_idx)
+            && !callout.is_empty()
+        {
             let galley = p.layout_no_wrap(
-                peak_label.to_string(),
+                callout.clone(),
                 egui::FontId::proportional(10.5),
                 c.foreground,
             );
             let pill_w = galley.size().x + 12.0;
             let pill_h = 18.0;
-            let px = (peak_pt.x - pill_w * 0.5).clamp(plot.left(), (plot.right() - pill_w).max(plot.left()));
-            let py = (peak_pt.y - pill_h - 6.0).max(rect.top());
+            let px = (marker.x - pill_w * 0.5)
+                .clamp(plot.left(), (plot.right() - pill_w).max(plot.left()));
+            let py = (marker.y - pill_h - 7.0).max(rect.top());
             let pill_r = Rect::from_min_size(egui::Pos2::new(px, py), Vec2::new(pill_w, pill_h));
             p.rect(
                 pill_r,
                 CornerRadius::same(9),
                 c.elevated,
-                Stroke::new(1.0, em.linear_multiply(0.7)),
+                Stroke::new(1.0, em.linear_multiply(0.75)),
                 egui::StrokeKind::Inside,
             );
             p.galley(
@@ -1045,17 +1174,42 @@ pub fn area_trend_chart(
         }
     }
 
-    if !x_labels.is_empty() {
-        let count = x_labels.len();
-        for (i, lbl) in x_labels.iter().enumerate() {
-            let u = if count == 1 { 0.5 } else { i as f32 / (count - 1) as f32 };
-            let x = egui::lerp(plot.left() + 8.0..=plot.right() - 8.0, u);
+    if has_labels {
+        let count = points.len();
+        let x_first = plot.left() + 10.0;
+        let x_last = plot.right() - 10.0;
+        let mut last_x: Option<f32> = None;
+        for (i, (lbl, _, _)) in points.iter().enumerate() {
+            if lbl.is_empty() {
+                continue;
+            }
+            let u = if count == 1 {
+                0.5
+            } else {
+                i as f32 / (count - 1) as f32
+            };
+            let x = egui::lerp(x_first..=x_last, u);
+            let is_first = i == 0;
+            let is_last = i + 1 == count;
+            if !is_first && !is_last {
+                if last_x.is_some_and(|lx| x - lx < 48.0) || (x_last - x) < 48.0 {
+                    continue;
+                }
+            } else if is_last && count > 1 && (x_last - x_first) < 40.0 {
+                continue;
+            }
+            last_x = Some(x);
+            let col = if i == active_idx && hovered_idx.is_some() {
+                c.foreground
+            } else {
+                c.dim_foreground
+            };
             p.text(
                 egui::Pos2::new(x, rect.bottom() - 8.0),
                 egui::Align2::CENTER_CENTER,
-                *lbl,
-                egui::FontId::proportional(10.5),
-                c.dim_foreground,
+                lbl,
+                egui::FontId::proportional(10.0),
+                col,
             );
         }
     }
@@ -1063,14 +1217,14 @@ pub fn area_trend_chart(
 
 pub fn capsule_bar_chart(
     ui: &mut egui::Ui,
-    items: &[(&str, f32)],
-    peak_label: &str,
+    id: egui::Id,
+    items: &[(&str, f32, String)],
     height: f32,
-) {
+) -> Option<usize> {
     let w = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
     if items.is_empty() {
-        return;
+        return None;
     }
     let p = ui.painter();
     let c = colors();
@@ -1087,69 +1241,106 @@ pub fn capsule_bar_chart(
     let pad_bot = 16.0;
     let bar_zone = Rect::from_min_max(
         egui::Pos2::new(rect.left() + 6.0, rect.top() + pad_top),
-        egui::Pos2::new(rect.right() - 6.0, (rect.bottom() - pad_bot).max(rect.top() + pad_top + 14.0)),
+        egui::Pos2::new(
+            rect.right() - 6.0,
+            (rect.bottom() - pad_bot).max(rect.top() + pad_top + 14.0),
+        ),
     );
     let col_w = bar_zone.width() / n as f32;
-    let cap_w = (col_w * 0.48).clamp(10.0, 18.0);
+    let base_cap_w = (col_w * 0.48).clamp(10.0, 18.0);
     let peak_color = if is_light_mode() {
         Color32::from_rgb(15, 23, 26)
     } else {
         Color32::WHITE
     };
 
-    for (i, &(label, ratio)) in slice.iter().enumerate() {
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let hovered_bar = pointer_pos.and_then(|pos| {
+        if rect.intersect(ui.clip_rect()).contains(pos) {
+            let rel = ((pos.x - bar_zone.left()) / col_w.max(1.0)).floor() as isize;
+            if rel >= 0 && (rel as usize) < n {
+                Some(rel as usize)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    });
+    if hovered_bar.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let active_idx = hovered_bar.unwrap_or(peak_idx);
+
+    for (i, (label, ratio, _callout)) in slice.iter().enumerate() {
         let cx = bar_zone.left() + col_w * (i as f32 + 0.5);
-        // Subtle stem guide
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(id.with(("bar", i)), hovered_bar == Some(i), 0.12);
+
         let stem = Rect::from_center_size(
             egui::Pos2::new(cx, bar_zone.center().y),
             Vec2::new(3.0, bar_zone.height()),
         );
         p.rect_filled(stem, CornerRadius::same(2), c.elevated);
 
+        let cap_w = base_cap_w + 2.5 * t;
         let bar_h = (bar_zone.height() * ratio.clamp(0.08, 1.0)).max(10.0);
         let cap = Rect::from_min_max(
             egui::Pos2::new(cx - cap_w * 0.5, bar_zone.bottom() - bar_h),
             egui::Pos2::new(cx + cap_w * 0.5, bar_zone.bottom()),
         );
-        let is_peak = i == peak_idx;
-        let fill = if is_peak { peak_color } else { c.primary };
+        let base_col = if i == active_idx {
+            peak_color
+        } else {
+            c.primary
+        };
+        let fill = lerp_color(base_col, peak_color, t * 0.85);
         p.rect_filled(cap, CornerRadius::same((cap_w * 0.5).round() as u8), fill);
 
-        if is_peak && !peak_label.is_empty() {
-            let dot_c = egui::Pos2::new(cx, cap.top() + 5.5);
-            p.circle_filled(dot_c, 2.5, c.primary);
-            let pill_y = (cap.top() - 18.0).max(rect.top());
-            let galley = p.layout_no_wrap(
-                peak_label.to_string(),
-                egui::FontId::proportional(10.0),
-                c.foreground,
-            );
-            let pw = galley.size().x + 10.0;
-            let px = (cx - pw * 0.5).clamp(rect.left(), (rect.right() - pw).max(rect.left()));
-            let pr = Rect::from_min_size(egui::Pos2::new(px, pill_y), Vec2::new(pw, 16.0));
-            p.rect(
-                pr,
-                CornerRadius::same(8),
-                c.elevated,
-                Stroke::new(1.0, c.border),
-                egui::StrokeKind::Inside,
-            );
-            p.galley(
-                egui::Pos2::new(pr.left() + 5.0, pr.center().y - galley.size().y * 0.5),
-                galley,
-                c.foreground,
-            );
+        if i == active_idx {
+            p.circle_filled(egui::Pos2::new(cx, cap.top() + 5.5), 2.5, c.primary);
+            let callout = &slice[i].2;
+            if !callout.is_empty() {
+                let pill_y = (cap.top() - 18.0).max(rect.top());
+                let galley = p.layout_no_wrap(
+                    callout.clone(),
+                    egui::FontId::proportional(10.0),
+                    c.foreground,
+                );
+                let pw = galley.size().x + 10.0;
+                let px = (cx - pw * 0.5).clamp(rect.left(), (rect.right() - pw).max(rect.left()));
+                let pr = Rect::from_min_size(egui::Pos2::new(px, pill_y), Vec2::new(pw, 16.0));
+                p.rect(
+                    pr,
+                    CornerRadius::same(8),
+                    c.elevated,
+                    Stroke::new(1.0, if hovered_bar.is_some() { c.primary } else { c.border }),
+                    egui::StrokeKind::Inside,
+                );
+                p.galley(
+                    egui::Pos2::new(pr.left() + 5.0, pr.center().y - galley.size().y * 0.5),
+                    galley,
+                    c.foreground,
+                );
+            }
         }
 
         if !label.is_empty() {
             p.text(
                 egui::Pos2::new(cx, rect.bottom() - 6.0),
                 egui::Align2::CENTER_CENTER,
-                label,
+                *label,
                 egui::FontId::proportional(9.5),
-                c.dim_foreground,
+                if i == active_idx { c.foreground } else { c.dim_foreground },
             );
         }
+    }
+
+    if resp.clicked() {
+        Some(active_idx)
+    } else {
+        None
     }
 }
 
