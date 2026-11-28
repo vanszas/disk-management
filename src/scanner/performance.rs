@@ -16,6 +16,10 @@ pub struct Sample {
     pub cores: Vec<(String, f64)>,
     pub ram_used: Option<u64>,
     pub ram_total: Option<u64>,
+    pub disk_read_bps: Option<u64>,
+    pub disk_write_bps: Option<u64>,
+    pub net_rx_bps: Option<u64>,
+    pub net_tx_bps: Option<u64>,
     pub adapters: Vec<Adapter>,
     pub processes: Vec<Process>,
     pub sampled_at: Option<chrono::DateTime<chrono::Local>>,
@@ -49,12 +53,16 @@ pub struct GpuProcess {
     pub load: Option<f64>,
 }
 
-const COUNTERS: [&str; 5] = [
+const COUNTERS: [&str; 9] = [
     r"\GPU Adapter Memory(*)\Dedicated Usage",
     r"\GPU Adapter Memory(*)\Shared Usage",
     r"\GPU Process Memory(*)\Dedicated Usage",
     r"\GPU Process Memory(*)\Shared Usage",
     r"\GPU Engine(*)\Utilization Percentage",
+    r"\PhysicalDisk(_Total)\Disk Read Bytes/sec",
+    r"\PhysicalDisk(_Total)\Disk Write Bytes/sec",
+    r"\Network Interface(*)\Bytes Received/sec",
+    r"\Network Interface(*)\Bytes Sent/sec",
 ];
 
 pub struct Sampler {
@@ -112,8 +120,17 @@ impl Sampler {
         if !self.query.is_null() {
             unsafe { PdhCollectQueryData(self.query) };
         }
-        let [dedicated, shared, proc_dedicated, proc_shared, engines] =
-            self.counters.map(counter_values);
+        let [
+            dedicated,
+            shared,
+            proc_dedicated,
+            proc_shared,
+            engines,
+            disk_read,
+            disk_write,
+            net_rx,
+            net_tx,
+        ] = self.counters.map(counter_values);
         let (system, cores, processes) = self.cpu.collect(self.logical);
         let mut adapters = self.adapters.clone();
         for (values, is_shared) in [(&dedicated, false), (&shared, true)] {
@@ -206,6 +223,10 @@ impl Sampler {
             processes,
             ram_used: has_memory.then(|| memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys)),
             ram_total: has_memory.then_some(memory.ullTotalPhys),
+            disk_read_bps: sum_counter_bps(&disk_read, false),
+            disk_write_bps: sum_counter_bps(&disk_write, false),
+            net_rx_bps: sum_counter_bps(&net_rx, true),
+            net_tx_bps: sum_counter_bps(&net_tx, true),
             sampled_at: Some(chrono::Local::now()),
         }
     }
@@ -368,6 +389,27 @@ fn utf16_in_buffer(ptr: *const c_void, buffer: &[usize]) -> Option<String> {
     Some(String::from_utf16_lossy(&region[..len]))
 }
 
+fn is_virtual_net_interface(name: &str) -> bool {
+    let lc = name.to_ascii_lowercase();
+    lc.contains("loopback") || lc.contains("isatap") || lc.contains("teredo")
+}
+
+fn sum_counter_bps(values: &[(String, f64)], filter_virtual_net: bool) -> Option<u64> {
+    let mut found = false;
+    let mut total = 0.0f64;
+    for (instance, value) in values {
+        if !value.is_finite() || *value < 0.0 {
+            continue;
+        }
+        if filter_virtual_net && is_virtual_net_interface(instance) {
+            continue;
+        }
+        found = true;
+        total += *value;
+    }
+    found.then(|| total.round().clamp(0.0, u64::MAX as f64) as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,6 +424,32 @@ mod tests {
             adapter_id(engine)
         );
         assert_eq!(gpu_pid("luid_0x00000001_0x0000a10f_phys_0"), None);
+    }
+
+    #[test]
+    fn io_counter_aggregation_filters_virtual_nics_and_non_finite_values() {
+        assert!(is_virtual_net_interface("Software Loopback Interface 1"));
+        assert!(is_virtual_net_interface("Microsoft ISATAP Adapter"));
+        assert!(is_virtual_net_interface("Teredo Tunneling Pseudo-Interface"));
+        assert!(!is_virtual_net_interface("Realtek PCIe GbE Family Controller"));
+
+        let net = vec![
+            ("Software Loopback Interface 1".to_string(), 999_999.0),
+            ("Microsoft ISATAP Adapter".to_string(), 500.0),
+            ("Teredo Tunneling Pseudo-Interface".to_string(), 250.0),
+            ("Realtek PCIe GbE".to_string(), 1_200.4),
+            ("Intel Wi-Fi 6".to_string(), 800.4),
+            ("Broken".to_string(), -5.0),
+            ("NaN NIC".to_string(), f64::NAN),
+        ];
+        assert_eq!(sum_counter_bps(&net, true), Some(2_001));
+
+        let only_virtual = vec![("Loopback Pseudo-Interface 1".to_string(), 1234.0)];
+        assert_eq!(sum_counter_bps(&only_virtual, true), None);
+
+        let disk = vec![("_Total".to_string(), 42_123_456.6)];
+        assert_eq!(sum_counter_bps(&disk, false), Some(42_123_457));
+        assert_eq!(sum_counter_bps(&[], false), None);
     }
 
     #[test]

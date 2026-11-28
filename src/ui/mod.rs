@@ -189,6 +189,24 @@ impl DiskApp {
         self.folder_scope = None;
         self.active_tab = Tab::Growth;
     }
+
+    pub(crate) fn open_scan_path(&mut self, ctx: &egui::Context, dir: PathBuf) {
+        if !dir.is_dir() {
+            self.action_status = Some(format!("Scan target unavailable: {}", dir.display()));
+            return;
+        }
+        if let Some(letter) = crate::storage::drive_letter(&dir) {
+            self.selected_drive = format!("{letter}:\\");
+        }
+        self.active_tab = Tab::Usage;
+        self.usage_view.invalidate();
+        if self.scanning || self.action_busy {
+            self.action_status =
+                Some("A scan or cleanup is already running; stop it before starting a new scan.".into());
+            return;
+        }
+        self.scan_specific_folder(ctx, dir);
+    }
 }
 
 impl Default for DiskApp {
@@ -499,7 +517,7 @@ impl DiskApp {
     }
 
     fn step_visual_audit(&mut self, ctx: &egui::Context) {
-        const SHOTS: [(&str, Tab, f32, f32, ThemeMode); 13] = [
+        const SHOTS: [(&str, Tab, f32, f32, ThemeMode); 18] = [
             ("01_overview_wide_dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
             ("02_usage_wide_dark.png", Tab::Usage, 1280.0, 740.0, ThemeMode::Dark),
             ("03_junk_wide_dark.png", Tab::Junk, 1280.0, 740.0, ThemeMode::Dark),
@@ -513,6 +531,11 @@ impl DiskApp {
             ("11_overview_wide_light.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Light),
             ("12_progress_wide_dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
             ("13_settings_wide_dark.png", Tab::StorageSettings, 1280.0, 740.0, ThemeMode::Dark),
+            ("14_usage_wide_light.png", Tab::Usage, 1280.0, 740.0, ThemeMode::Light),
+            ("15_junk_wide_light.png", Tab::Junk, 1280.0, 740.0, ThemeMode::Light),
+            ("16_performance_wide_light.png", Tab::Performance, 1280.0, 740.0, ThemeMode::Light),
+            ("17_growth_wide_light.png", Tab::Growth, 1280.0, 740.0, ThemeMode::Light),
+            ("18_settings_wide_light.png", Tab::StorageSettings, 1280.0, 740.0, ThemeMode::Light),
         ];
         const DEMO_SHOTS: [(&str, Tab, f32, f32, ThemeMode); 5] = [
             ("overview-dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
@@ -580,7 +603,7 @@ impl DiskApp {
                 self.action_busy = true;
                 self.action_percent = Some(64);
                 self.action_status = Some("Cleaning [2/4] npm-cache: 46/72...".into());
-            } else if audit.demo_mode {
+            } else {
                 self.scanning = false;
                 self.scan_percent = None;
                 self.scan_detail.clear();
@@ -1603,6 +1626,10 @@ impl DiskApp {
 impl eframe::App for DiskApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.scanning && crate::tray::report_requested() { self.open_monitor_report(); }
+        if let Some(dir) = crate::tray::scan_requested() {
+            let ctx = ui.ctx().clone();
+            self.open_scan_path(&ctx, dir);
+        }
         self.render(ui);
     }
 }
@@ -1920,13 +1947,31 @@ impl DiskApp {
                 // Zero-overhead threshold alert strip
                 if !self.alerts_dismissed {
                     let mut alerts: Vec<String> = Vec::new();
-                    let threshold = crate::storage::preferences().low_gib.saturating_mul(1 << 30);
+                    let prefs = crate::storage::preferences();
+                    let threshold = prefs.low_gib.saturating_mul(1 << 30);
                     let low_drive = self.drives.iter().find(|drive| drive.free_bytes < threshold);
                     if let Some(drive) = low_drive {
                         alerts.push(format!("{}: has {} free", drive.letter, format_bytes(drive.free_bytes)));
                     }
                     for (path, growth, _) in self.growth_view.watch_alerts().iter().take(3) {
                         alerts.push(format!("{} +{}", path.display(), format_bytes(*growth)));
+                    }
+                    let bloat_spikes = if prefs.monitor.bloat_alert {
+                        self.growth_view.bloat_spikes()
+                    } else {
+                        &[]
+                    };
+                    for spike in bloat_spikes.iter().take(2) {
+                        let name = spike
+                            .folder
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| spike.folder.display().to_string());
+                        alerts.push(format!(
+                            "Bloat spike: {name} +{} (+{:.0}%)",
+                            format_bytes(spike.delta_bytes),
+                            spike.delta_pct
+                        ));
                     }
                     if self.ram_snapshot.summary.memory_load_pct >= 85 {
                         alerts.push(format!(
@@ -1949,8 +1994,8 @@ impl DiskApp {
                                 self.folder_scope = None;
                                 self.active_tab = Tab::Growth;
                             }
-                            if !self.growth_view.watch_alerts().is_empty()
-                                && ui.small_button("View watched growth").clicked()
+                            if (!self.growth_view.watch_alerts().is_empty() || !bloat_spikes.is_empty())
+                                && ui.small_button("View growth & spikes").clicked()
                             {
                                 self.active_tab = Tab::Growth;
                             }

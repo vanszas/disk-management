@@ -202,6 +202,13 @@ impl GrowthView {
         }
     }
 
+    pub fn bloat_spikes(&self) -> &[growth::BloatSpike] {
+        match &self.result {
+            Some(Ok(Some(history))) => &history.trends.bloat_spikes,
+            _ => &[],
+        }
+    }
+
     pub fn render(
         &mut self,
         ui: &mut egui::Ui,
@@ -307,6 +314,37 @@ impl GrowthView {
             }
         }
         let mut run = false;
+        if !history.trends.bloat_spikes.is_empty() {
+            super::theme::card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    super::theme::status_badge(ui, "Bloat Spike", super::theme::status_crit());
+                    ui.strong("Sudden folder growth since the previous daily scan");
+                });
+                ui.add_space(4.0);
+                for spike in &history.trends.bloat_spikes {
+                    ui.horizontal_wrapped(|ui| {
+                        super::theme::status_badge(
+                            ui,
+                            &format!("+{} (+{:.0}%)", format_bytes(spike.delta_bytes), spike.delta_pct),
+                            super::theme::status_warn(),
+                        );
+                        bounded_label(ui, RichText::new(spike.folder.display().to_string()).strong());
+                        if ui
+                            .add_enabled(self.custom_rx.is_none(), egui::Button::new("Filter").small())
+                            .clicked()
+                        {
+                            self.filter.folder = spike.folder.display().to_string();
+                            run = true;
+                        }
+                        if ui.small_button("Open").clicked() {
+                            open_in_explorer(&spike.folder);
+                        }
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
         ui.collapsing("Filters and dates", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.add(

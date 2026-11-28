@@ -63,6 +63,8 @@ pub struct StorageView {
     protected_path: String,
     watch_path: String,
     watch_gib: u64,
+    watchdog_allowlist_input: String,
+    explorer_menu_cached: Option<bool>,
     preferences: Preferences,
     flash: Option<String>,
     current_drive: String,
@@ -93,6 +95,8 @@ impl Default for StorageView {
             protected_path: String::new(),
             watch_path: String::new(),
             watch_gib: 10,
+            watchdog_allowlist_input: String::new(),
+            explorer_menu_cached: None,
             flash: None,
             current_drive: String::new(),
             before: None,
@@ -735,6 +739,7 @@ impl StorageView {
             });
             ui.checkbox(&mut m.ram_alert, "Warn when RAM stays at or above 90% for 5 minutes");
             ui.checkbox(&mut m.disk_alert, "Warn when free space falls below the disk threshold");
+            ui.checkbox(&mut m.bloat_alert, "Alert on sudden folder Bloat Spikes");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Monitored drive");
                 egui::ComboBox::from_id_salt("monitor_drive")
@@ -759,6 +764,129 @@ impl StorageView {
                 }
             }
         }
+        ui.separator();
+        ui.heading("Windows Explorer integration");
+        let was_registered = *self
+            .explorer_menu_cached
+            .get_or_insert_with(crate::shell_integration::is_registered);
+        let mut explorer_enabled = was_registered;
+        if ui
+            .checkbox(
+                &mut explorer_enabled,
+                "Add 'Scan with DiskManagement' to folder right-click menu",
+            )
+            .changed()
+        {
+            let apply_res = if explorer_enabled {
+                std::env::current_exe().and_then(|exe| crate::shell_integration::register(&exe))
+            } else {
+                crate::shell_integration::unregister()
+            };
+            match apply_res {
+                Ok(()) => {
+                    let synced = crate::shell_integration::is_registered();
+                    self.explorer_menu_cached = Some(synced);
+                    self.update_preferences(|p| p.explorer_context_menu = synced);
+                    self.flash = Some(if synced {
+                        "Explorer context menu registered (current user).".into()
+                    } else {
+                        "Explorer context menu removed.".into()
+                    });
+                }
+                Err(err) => {
+                    let rollback = if was_registered {
+                        std::env::current_exe()
+                            .and_then(|exe| crate::shell_integration::register(&exe))
+                    } else {
+                        crate::shell_integration::unregister()
+                    };
+                    self.explorer_menu_cached = Some(crate::shell_integration::is_registered());
+                    self.flash = Some(match rollback {
+                        Ok(()) => format!("Could not update Explorer context menu: {err}"),
+                        Err(other) => format!(
+                            "Could not update Explorer context menu: {err}. Rollback failed: {other}"
+                        ),
+                    });
+                }
+            }
+        }
+        ui.weak("Registers HKCU shell verbs only — no administrator elevation required.");
+
+        ui.separator();
+        ui.heading("Auto-Clean Watchdog & Bloat Spikes");
+        let old_auto = self.preferences.auto_clean.clone();
+        let mut auto = old_auto.clone();
+        ui.checkbox(
+            &mut auto.enabled,
+            "Enable opt-in daily Auto-Clean Watchdog (safe caches only)",
+        );
+        ui.weak("Cleans stale allowlisted caches once every 24h. Never touches Dev Bloat (node_modules, target, .venv), AI models, OS, or user folders.");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut auto.bloat_spike_gib)
+                    .range(1..=1024)
+                    .prefix("Bloat spike min ")
+                    .suffix(" GiB"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut auto.bloat_spike_pct)
+                    .range(5..=255)
+                    .prefix("Min jump ")
+                    .suffix("%"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut auto.max_cache_age_days)
+                    .range(1..=365)
+                    .prefix("Min cache age ")
+                    .suffix(" days"),
+            );
+        });
+        if auto.last_run_epoch > 0
+            && let Some(at) = chrono::DateTime::from_timestamp(auto.last_run_epoch, 0)
+        {
+            let local_at = at.with_timezone(&chrono::Local);
+            ui.weak(format!("Last watchdog run: {}", local_at.format("%Y-%m-%d %H:%M")));
+        }
+        if old_auto != auto {
+            self.update_preferences(|p| p.auto_clean = auto.clone());
+            crate::tray::reload();
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.text_edit_singleline(&mut self.watchdog_allowlist_input)
+                .on_hover_text("Optional custom allowlist folder (leave empty for automatic safe caches)");
+            if ui.button("Add watchdog cache folder").clicked() {
+                match checked_folder(&self.watchdog_allowlist_input) {
+                    Some(path) if crate::actions::is_watchdog_eligible_dir(&path) => {
+                        self.update_preferences(|settings| {
+                            if !settings.auto_clean.target_allowlist.contains(&path) {
+                                settings.auto_clean.target_allowlist.push(path.clone());
+                            }
+                        });
+                        self.watchdog_allowlist_input.clear();
+                        crate::tray::reload();
+                    }
+                    Some(_) => {
+                        self.flash = Some(
+                            "Folder is not an eligible safe cache (Dev Bloat, AI models, OS, and user folders are blocked)."
+                                .into(),
+                        );
+                    }
+                    None => self.flash = Some("Enter an existing absolute local folder".into()),
+                }
+            }
+        });
+        for path in self.preferences.auto_clean.target_allowlist.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(path.display().to_string());
+                if ui.small_button("Remove").clicked() {
+                    self.update_preferences(|settings| {
+                        settings.auto_clean.target_allowlist.retain(|item| item != &path);
+                    });
+                    crate::tray::reload();
+                }
+            });
+        }
+
         ui.separator();
         let mut threshold = self.preferences.low_gib;
         if ui

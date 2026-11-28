@@ -1,3 +1,6 @@
+#[path = "treemap.rs"]
+mod treemap;
+
 use crate::{actions::open_in_explorer, models::format_bytes, scanner::growth};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +27,13 @@ enum RowAction {
     Scan,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ViewMode {
+    #[default]
+    List,
+    Treemap,
+}
+
 #[derive(Default)]
 pub struct UsageView {
     scope: Option<(PathBuf, bool)>,
@@ -33,6 +43,7 @@ pub struct UsageView {
     input: String,
     search: String,
     kind: Option<String>,
+    mode: ViewMode,
     data: Option<Arc<Dataset>>,
     result: Option<Usage>,
     pending: Option<Receiver<ResultData>>,
@@ -40,6 +51,10 @@ pub struct UsageView {
     error: Option<String>,
     hovered_row: Option<(String, u64, PathBuf, bool)>,
     demo_hover_row: Option<usize>,
+    focused_row: Option<usize>,
+    pending_recycle: Option<(PathBuf, bool)>,
+    recycle_pending: Option<(PathBuf, Receiver<crate::models::ScanMessage>)>,
+    recycle_status: Option<(String, bool)>,
 }
 
 struct Usage {
@@ -97,7 +112,7 @@ impl UsageView {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.recycle_pending.is_some()
     }
 
     fn request(&mut self, ui: &egui::Ui) {
@@ -143,9 +158,11 @@ impl UsageView {
     ) -> UsageAction {
         let scope = (root.to_owned(), fast);
         if self.scope.as_ref() != Some(&scope) {
+            let mode = self.mode;
             *self = Self {
                 scope: Some(scope),
                 folder: root.to_owned(),
+                mode,
                 ..Default::default()
             };
             self.request(ui);
@@ -166,6 +183,34 @@ impl UsageView {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
                     self.error = Some("Storage worker stopped.".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((_, ref rx)) = self.recycle_pending {
+            match rx.try_recv() {
+                Ok(crate::models::ScanMessage::ActionFinished {
+                    message,
+                    freed_bytes,
+                    removed_file,
+                    removed_folder,
+                    ..
+                }) => {
+                    self.recycle_pending = None;
+                    let removed = removed_file.or(removed_folder);
+                    let ok = freed_bytes > 0 || removed.is_some();
+                    if let (Some(removed_path), Some(usage)) = (removed, self.result.as_mut()) {
+                        usage.rows.retain(|(p, _, _)| p != &removed_path && !p.starts_with(&removed_path));
+                        usage.matches = usage.rows.len();
+                        usage.bytes = usage.rows.iter().map(|(_, b, _)| *b).sum();
+                        self.focused_row = clamp_focus_index(self.focused_row, usage.rows.len());
+                    }
+                    self.recycle_status = Some((message, ok));
+                }
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.recycle_pending = None;
+                    self.recycle_status = Some(("Recycle worker stopped.".into(), false));
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -388,6 +433,12 @@ impl UsageView {
                             .changed();
                     }
                 });
+            let prev_mode = self.mode;
+            view_mode_toggle(ui, &mut self.mode);
+            if self.mode != prev_mode {
+                self.focused_row = None;
+                self.pending_recycle = None;
+            }
         });
         ui.separator();
         let focus_on = super::theme::focus_bar_enabled();
@@ -402,58 +453,256 @@ impl UsageView {
             ui.add_space(6.0);
         }
 
-        let mut next_hovered: Option<(String, u64, PathBuf, bool)> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("usage_rows")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if usage.rows.is_empty() {
-                    ui.weak("No matching files in this saved scan.");
-                }
-                let row_w = (ui.available_width() - 28.0).max(260.0);
-                let spacing = ui.spacing().item_spacing.x;
-                let wide_row = row_w >= 580.0;
-                let size_w = 128.0;
-                let act_w = 166.0;
-                let name_w = (row_w - size_w - act_w - spacing * 2.0).max(120.0);
-
-                for (row_idx, (path, bytes, folder)) in usage.rows.iter().enumerate() {
-                    ui.push_id(path, |ui| {
-                        let relative = path
-                            .strip_prefix(&self.folder)
-                            .unwrap_or(path)
-                            .display()
-                            .to_string();
-                        let share = if usage.bytes == 0 {
-                            0.
-                        } else {
-                            *bytes as f32 / usage.bytes as f32
-                        };
-                        let base_fill = if row_idx % 2 == 0 {
-                            super::theme::row_even()
-                        } else {
-                            super::theme::row_odd()
-                        };
-                        let force_hover = self.demo_hover_row == Some(row_idx);
-                        let row_id = ui.make_persistent_id(("usage_focus_row", path));
-
-                        let (_, row_hovered) = super::theme::animated_focus_row(
+        // Inline Recycle confirmation & feedback bar
+        if let Some((ref target_path, is_folder)) = self.pending_recycle.clone() {
+            let item_name = target_path
+                .strip_prefix(&self.folder)
+                .unwrap_or(target_path)
+                .display()
+                .to_string();
+            egui::Frame::new()
+                .fill(super::theme::bg_elevated())
+                .stroke(egui::Stroke::new(1.0, super::theme::status_crit()))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Move \"{item_name}\" to Recycle Bin?"))
+                                .strong()
+                                .color(super::theme::text_primary()),
+                        );
+                        if super::theme::row_btn(
                             ui,
-                            row_id,
-                            base_fill,
-                            force_hover,
-                            |ui, t| {
-                                if wide_row {
-                                    ui.horizontal_top(|ui| {
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(name_w, 28.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.set_min_width(name_w);
-                                                ui.set_max_width(name_w);
-                                                if focus_on && t > 0.01 {
-                                                    ui.add_space(6.0 * t);
-                                                }
+                            "Confirm removal",
+                            super::theme::BtnStyle::Danger,
+                            enabled && self.recycle_pending.is_none(),
+                        )
+                        .clicked()
+                        {
+                            let (tx, rx) = mpsc::channel();
+                            self.recycle_pending = Some((target_path.clone(), rx));
+                            self.recycle_status = None;
+                            self.pending_recycle = None;
+                            crate::actions::spawn_recycle_path(
+                                target_path.clone(),
+                                is_folder,
+                                tx,
+                                ui.ctx().clone(),
+                            );
+                        }
+                        if super::theme::row_btn(ui, "Cancel", super::theme::BtnStyle::Ghost, true)
+                            .clicked()
+                        {
+                            self.pending_recycle = None;
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        } else if let Some((ref path, _)) = self.recycle_pending {
+            ui.label(
+                egui::RichText::new(format!("Moving {} to Recycle Bin...", path.display()))
+                    .size(11.5)
+                    .color(super::theme::text_muted()),
+            );
+            ui.add_space(4.0);
+        } else if let Some((ref msg, ok)) = self.recycle_status.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(msg)
+                        .size(11.5)
+                        .color(if ok {
+                            super::theme::status_safe()
+                        } else {
+                            super::theme::status_crit()
+                        }),
+                );
+                if super::theme::row_btn(ui, "Dismiss", super::theme::BtnStyle::Ghost, true).clicked()
+                {
+                    self.recycle_status = None;
+                }
+            });
+            ui.add_space(4.0);
+        }
+
+        let row_count = usage.rows.len();
+        self.focused_row = clamp_focus_index(self.focused_row, row_count);
+        let delete_prompt_active = self.pending_recycle.is_some() || self.recycle_pending.is_some();
+        let allow_keys = self.mode == ViewMode::List
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !delete_prompt_active;
+        let mut key_nav_used = false;
+        let mut scroll_to_focused = false;
+        if allow_keys {
+            let (down, up, enter, back, del) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Backspace),
+                    i.key_pressed(egui::Key::Delete),
+                )
+            });
+            if down {
+                self.focused_row = step_focus_index(self.focused_row, row_count, 1);
+                key_nav_used = true;
+                scroll_to_focused = true;
+            } else if up {
+                self.focused_row = step_focus_index(self.focused_row, row_count, -1);
+                key_nav_used = true;
+                scroll_to_focused = true;
+            } else if enter {
+                if let Some(idx) = self.focused_row
+                    && let Some((path, _, is_folder)) = usage.rows.get(idx)
+                    && *is_folder
+                {
+                    next_folder = Some(path.clone());
+                }
+            } else if back {
+                if self.folder != root {
+                    next_folder = self.folder.parent().map(Path::to_owned);
+                }
+            } else if del
+                && enabled
+                && let Some(idx) = self.focused_row
+                && let Some((path, _, is_folder)) = usage.rows.get(idx)
+            {
+                match crate::safety::classify_path_safety(path).protected_reason() {
+                    None => self.pending_recycle = Some((path.clone(), *is_folder)),
+                    Some(reason) => {
+                        self.recycle_status = Some((format!("Protected: {reason}"), false));
+                    }
+                }
+            }
+        }
+        let pointer_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.1);
+
+        let mut next_hovered: Option<(String, u64, PathBuf, bool)> = None;
+        match self.mode {
+            ViewMode::List => {
+                egui::ScrollArea::vertical()
+                    .id_salt("usage_rows")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if usage.rows.is_empty() {
+                            ui.weak("No matching files in this saved scan.");
+                        }
+                        let row_w = (ui.available_width() - 28.0).max(260.0);
+                        let spacing = ui.spacing().item_spacing.x;
+                        let wide_row = row_w >= 580.0;
+                        let size_w = 128.0;
+                        let act_w = 166.0;
+                        let name_w = (row_w - size_w - act_w - spacing * 2.0).max(120.0);
+
+                        for (row_idx, (path, bytes, folder)) in usage.rows.iter().enumerate() {
+                            ui.push_id(path, |ui| {
+                                let relative = path
+                                    .strip_prefix(&self.folder)
+                                    .unwrap_or(path)
+                                    .display()
+                                    .to_string();
+                                let share = if usage.bytes == 0 {
+                                    0.
+                                } else {
+                                    *bytes as f32 / usage.bytes as f32
+                                };
+                                let base_fill = if row_idx % 2 == 0 {
+                                    super::theme::row_even()
+                                } else {
+                                    super::theme::row_odd()
+                                };
+                                let force_hover = self.demo_hover_row == Some(row_idx)
+                                    || self.focused_row == Some(row_idx);
+                                let row_id = ui.make_persistent_id(("usage_focus_row", path));
+
+                                let (row_resp, row_hovered) = super::theme::animated_focus_row(
+                                    ui,
+                                    row_id,
+                                    base_fill,
+                                    force_hover,
+                                    |ui, t| {
+                                        if wide_row {
+                                            ui.horizontal_top(|ui| {
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(name_w, 28.0),
+                                                    egui::Layout::left_to_right(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.set_min_width(name_w);
+                                                        ui.set_max_width(name_w);
+                                                        if focus_on && t > 0.01 {
+                                                            ui.add_space(6.0 * t);
+                                                        }
+                                                        let active_focus = focus_on && t > 0.35;
+                                                        if *folder {
+                                                            if clickable_folder(ui, &relative, path, active_focus) {
+                                                                next_folder = Some(path.clone());
+                                                            }
+                                                        } else {
+                                                            clip(ui, &relative, active_focus);
+                                                        }
+                                                        if focus_on && t > 0.05 {
+                                                            let line_start = ui.cursor().min.x + 8.0;
+                                                            let line_end = ui.max_rect().right() - 8.0;
+                                                            if line_end - line_start > 18.0 {
+                                                                let acc = super::theme::accent();
+                                                                let alpha = (95.0 * t).round() as u8;
+                                                                let y = ui.max_rect().center().y;
+                                                                ui.painter().line_segment(
+                                                                    [
+                                                                        egui::Pos2::new(line_start, y),
+                                                                        egui::Pos2::new(line_end, y),
+                                                                    ],
+                                                                    egui::Stroke::new(
+                                                                        1.0,
+                                                                        egui::Color32::from_rgba_unmultiplied(
+                                                                            acc.r(),
+                                                                            acc.g(),
+                                                                            acc.b(),
+                                                                            alpha,
+                                                                        ),
+                                                                    ),
+                                                                );
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(size_w, 28.0),
+                                                    egui::Layout::top_down(egui::Align::Min),
+                                                    |ui| {
+                                                        ui.set_min_width(size_w);
+                                                        ui.set_max_width(size_w);
+                                                        ui.label(
+                                                            egui::RichText::new(format_bytes(*bytes))
+                                                                .strong()
+                                                                .color(if focus_on && t > 0.35 {
+                                                                    super::theme::accent()
+                                                                } else {
+                                                                    super::theme::text_primary()
+                                                                }),
+                                                        );
+                                                        ui.add(egui::ProgressBar::new(share).desired_height(3.));
+                                                    },
+                                                );
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(act_w, 28.0),
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.set_min_width(act_w);
+                                                        ui.set_max_width(act_w);
+                                                        match file_actions(ui, path, *folder, enabled, true) {
+                                                            RowAction::Drill => next_folder = Some(path.clone()),
+                                                            RowAction::Scan => {
+                                                                action = UsageAction::ScanFolder(path.clone());
+                                                            }
+                                                            RowAction::None => {}
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        } else {
+                                            ui.vertical(|ui| {
+                                                ui.set_max_width(row_w);
                                                 let active_focus = focus_on && t > 0.35;
                                                 if *folder {
                                                     if clickable_folder(ui, &relative, path, active_focus) {
@@ -462,106 +711,67 @@ impl UsageView {
                                                 } else {
                                                     clip(ui, &relative, active_focus);
                                                 }
-                                                if focus_on && t > 0.05 {
-                                                    let line_start = ui.cursor().min.x + 8.0;
-                                                    let line_end = ui.max_rect().right() - 8.0;
-                                                    if line_end - line_start > 18.0 {
-                                                        let acc = super::theme::accent();
-                                                        let alpha = (95.0 * t).round() as u8;
-                                                        let y = ui.max_rect().center().y;
-                                                        ui.painter().line_segment(
-                                                            [
-                                                                egui::Pos2::new(line_start, y),
-                                                                egui::Pos2::new(line_end, y),
-                                                            ],
-                                                            egui::Stroke::new(
-                                                                1.0,
-                                                                egui::Color32::from_rgba_unmultiplied(
-                                                                    acc.r(),
-                                                                    acc.g(),
-                                                                    acc.b(),
-                                                                    alpha,
-                                                                ),
-                                                            ),
-                                                        );
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(format_bytes(*bytes));
+                                                    match file_actions(ui, path, *folder, enabled, false) {
+                                                        RowAction::Drill => next_folder = Some(path.clone()),
+                                                        RowAction::Scan => {
+                                                            action = UsageAction::ScanFolder(path.clone());
+                                                        }
+                                                        RowAction::None => {}
                                                     }
-                                                }
-                                            },
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(size_w, 28.0),
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |ui| {
-                                                ui.set_min_width(size_w);
-                                                ui.set_max_width(size_w);
-                                                ui.label(
-                                                    egui::RichText::new(format_bytes(*bytes))
-                                                        .strong()
-                                                        .color(if focus_on && t > 0.35 {
-                                                            super::theme::accent()
-                                                        } else {
-                                                            super::theme::text_primary()
-                                                        }),
-                                                );
+                                                });
                                                 ui.add(egui::ProgressBar::new(share).desired_height(3.));
-                                            },
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(act_w, 28.0),
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.set_min_width(act_w);
-                                                ui.set_max_width(act_w);
-                                                match file_actions(ui, path, *folder, enabled, true) {
-                                                    RowAction::Drill => next_folder = Some(path.clone()),
-                                                    RowAction::Scan => {
-                                                        action = UsageAction::ScanFolder(path.clone());
-                                                    }
-                                                    RowAction::None => {}
-                                                }
-                                            },
-                                        );
-                                    });
-                                } else {
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width(row_w);
-                                        let active_focus = focus_on && t > 0.35;
-                                        if *folder {
-                                            if clickable_folder(ui, &relative, path, active_focus) {
-                                                next_folder = Some(path.clone());
-                                            }
-                                        } else {
-                                            clip(ui, &relative, active_focus);
+                                            });
                                         }
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(format_bytes(*bytes));
-                                            match file_actions(ui, path, *folder, enabled, false) {
-                                                RowAction::Drill => next_folder = Some(path.clone()),
-                                                RowAction::Scan => {
-                                                    action = UsageAction::ScanFolder(path.clone());
-                                                }
-                                                RowAction::None => {}
-                                            }
-                                        });
-                                        ui.add(egui::ProgressBar::new(share).desired_height(3.));
-                                    });
+                                    },
+                                );
+                                if row_hovered {
+                                    if !key_nav_used && (pointer_moved || self.focused_row.is_none()) {
+                                        self.focused_row = Some(row_idx);
+                                    }
+                                    next_hovered = Some((relative, *bytes, path.clone(), *folder));
                                 }
-                            },
-                        );
-                        if row_hovered {
-                            next_hovered = Some((relative, *bytes, path.clone(), *folder));
+                                if scroll_to_focused && self.focused_row == Some(row_idx) {
+                                    row_resp.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                ui.add_space(2.0);
+                            });
                         }
-                        ui.add_space(2.0);
+                        if usage.matches > usage.rows.len() {
+                            ui.weak(format!(
+                                "Showing {} of {} results by size. Search to narrow results.",
+                                usage.rows.len(),
+                                usage.matches
+                            ));
+                        }
                     });
+            }
+            ViewMode::Treemap => {
+                let tm = treemap::render(
+                    ui,
+                    &usage.rows,
+                    usage.bytes,
+                    &self.folder,
+                    enabled,
+                    self.demo_hover_row,
+                );
+                next_hovered = tm.hovered;
+                match tm.action {
+                    treemap::TreemapAction::Drill(path) => next_folder = Some(path),
+                    treemap::TreemapAction::Scan(path) => action = UsageAction::ScanFolder(path),
+                    treemap::TreemapAction::None => {}
                 }
                 if usage.matches > usage.rows.len() {
+                    ui.add_space(4.0);
                     ui.weak(format!(
-                        "Showing {} of {} results by size. Search to narrow results.",
+                        "Showing top {} of {} entries by size. Search or filter to narrow treemap.",
                         usage.rows.len(),
                         usage.matches
                     ));
                 }
-            });
+            }
+        }
         self.hovered_row = next_hovered;
         if let Some(folder) = next_folder {
             if !nav_from_history && folder != self.folder {
@@ -576,10 +786,76 @@ impl UsageView {
             refresh = true;
         }
         if refresh {
+            self.focused_row = None;
+            self.pending_recycle = None;
             self.request(ui);
         }
         action
     }
+}
+
+pub(super) fn clamp_focus_index(current: Option<usize>, len: usize) -> Option<usize> {
+    if len == 0 {
+        None
+    } else {
+        current.map(|idx| idx.min(len - 1))
+    }
+}
+
+pub(super) fn step_focus_index(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    let next = match current {
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                last
+            }
+        }
+        Some(idx) => {
+            let clamped = idx.min(last);
+            if delta >= 0 {
+                clamped.saturating_add(delta as usize).min(last)
+            } else {
+                clamped.saturating_sub(delta.unsigned_abs())
+            }
+        }
+    };
+    Some(next)
+}
+
+fn view_mode_toggle(ui: &mut egui::Ui, mode: &mut ViewMode) {
+    let c = super::theme::colors();
+    egui::Frame::new()
+        .fill(c.surface)
+        .stroke(egui::Stroke::new(1.0, c.border))
+        .corner_radius(egui::CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(3, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (target, label) in [(ViewMode::List, "List"), (ViewMode::Treemap, "Treemap")] {
+                    let active = *mode == target;
+                    let style = if active {
+                        super::theme::BtnStyle::Accent
+                    } else {
+                        super::theme::BtnStyle::Ghost
+                    };
+                    if super::theme::styled_btn(ui, label, style, true, 22.0, 11.5, 11)
+                        .on_hover_text(match target {
+                            ViewMode::List => "Show folders and files as a sorted size list",
+                            ViewMode::Treemap => "Show proportional squarified treemap tiles",
+                        })
+                        .clicked()
+                    {
+                        *mode = target;
+                    }
+                }
+            });
+        });
 }
 
 fn clickable_folder(ui: &mut egui::Ui, label: &str, full_path: &Path, focused: bool) -> bool {
@@ -709,6 +985,23 @@ mod tests {
         let filtered = summarize(&data, root, "two", Some("log"));
         assert_eq!((filtered.bytes, filtered.files), (15, 1));
         assert!(!filtered.rows[0].2);
+    }
+
+    #[test]
+    fn focus_index_navigation_steps_and_clamps_safely() {
+        assert_eq!(step_focus_index(None, 0, 1), None);
+        assert_eq!(step_focus_index(None, 0, -1), None);
+        assert_eq!(clamp_focus_index(Some(3), 0), None);
+
+        assert_eq!(step_focus_index(None, 5, 1), Some(0));
+        assert_eq!(step_focus_index(None, 5, -1), Some(4));
+        assert_eq!(step_focus_index(Some(0), 5, 1), Some(1));
+        assert_eq!(step_focus_index(Some(4), 5, 1), Some(4));
+        assert_eq!(step_focus_index(Some(0), 5, -1), Some(0));
+        assert_eq!(step_focus_index(Some(3), 5, -1), Some(2));
+        assert_eq!(step_focus_index(Some(12), 4, -1), Some(2));
+        assert_eq!(clamp_focus_index(Some(10), 3), Some(2));
+        assert_eq!(clamp_focus_index(None, 3), None);
     }
 }
 

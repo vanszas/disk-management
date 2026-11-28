@@ -13,6 +13,10 @@ use windows_sys::Win32::{
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -23,6 +27,8 @@ pub struct Settings {
     pub minute: u8,
     pub ram_alert: bool,
     pub disk_alert: bool,
+    #[serde(default = "default_true")]
+    pub bloat_alert: bool,
     pub drive: String,
 }
 impl Settings {
@@ -48,6 +54,7 @@ impl Default for Settings {
             minute: 0,
             ram_alert: true,
             disk_alert: true,
+            bloat_alert: true,
             drive: std::env::var("SystemDrive")
                 .unwrap_or_else(|_| "C:".into())
                 .trim_end_matches(':')
@@ -146,6 +153,13 @@ struct History {
     previous_free: Option<u64>,
     disk_low: bool,
     ram_high: bool,
+    bloat_alert_day: Option<NaiveDate>,
+    watchdog_day: Option<NaiveDate>,
+}
+struct BgTickResult {
+    day: NaiveDate,
+    spikes: Vec<crate::scanner::growth::BloatSpike>,
+    watchdog_ran: Option<(i64, crate::actions::WatchdogCleanReport)>,
 }
 #[derive(Default)]
 struct Samples {
@@ -157,6 +171,8 @@ struct Samples {
     high_since: Option<i64>,
     disk_time: i64,
     free: Option<u64>,
+    bg_time: i64,
+    bg_rx: Option<std::sync::mpsc::Receiver<BgTickResult>>,
 }
 impl Samples {
     fn record(&mut self, day: NaiveDate, now: i64, pct: u32) -> bool {
@@ -175,11 +191,103 @@ impl Samples {
         self.peak = self.peak.max(pct);
         pct >= 90 && now - *self.high_since.get_or_insert(now) >= 300
     }
-    fn tick(&mut self, p: &storage::Preferences, h: &mut History, n: &mut NOTIFYICONDATAW) {
+    fn tick(&mut self, p: &mut storage::Preferences, h: &mut History, n: &mut NOTIFYICONDATAW) {
         let m = &p.monitor;
         let now = Local::now();
         let stamp = now.timestamp();
         let day = now.date_naive();
+        if let Some(rx) = &self.bg_rx {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.bg_rx = None;
+                    if m.bloat_alert
+                        && h.bloat_alert_day != Some(res.day)
+                        && let Some(top) = res.spikes.first()
+                    {
+                        let name = top
+                            .folder
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| top.folder.display().to_string());
+                        let body = if res.spikes.len() > 1 {
+                            format!(
+                                "{name} grew +{} (+{:.0}%), plus {} more folder(s).",
+                                crate::models::format_bytes(top.delta_bytes),
+                                top.delta_pct,
+                                res.spikes.len() - 1
+                            )
+                        } else {
+                            format!(
+                                "{name} grew +{} (+{:.0}%) since the previous scan.",
+                                crate::models::format_bytes(top.delta_bytes),
+                                top.delta_pct
+                            )
+                        };
+                        if show(n, "Folder bloat spike detected", &body) {
+                            h.bloat_alert_day = Some(res.day);
+                        }
+                    }
+                    if let Some((ran_at, report)) = res.watchdog_ran {
+                        h.watchdog_day = Some(res.day);
+                        p.auto_clean.last_run_epoch = ran_at;
+                        let _ = storage::save_preferences(p.clone());
+                        if report.freed_bytes > 0 {
+                            let _ = show(
+                                n,
+                                "Auto-Clean Watchdog",
+                                &format!(
+                                    "Reclaimed ~{} across {} allowlisted cache folder(s).",
+                                    crate::models::format_bytes(report.freed_bytes),
+                                    report.cleaned_targets
+                                ),
+                            );
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.bg_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let need_bloat_check = m.bloat_alert && h.bloat_alert_day != Some(day);
+        let need_watchdog = p.auto_clean.enabled
+            && h.watchdog_day != Some(day)
+            && (p.auto_clean.last_run_epoch <= 0
+                || stamp.saturating_sub(p.auto_clean.last_run_epoch) >= 86_400);
+        if (need_bloat_check || need_watchdog)
+            && !(0..900).contains(&(stamp - self.bg_time))
+            && self.bg_rx.is_none()
+        {
+            self.bg_time = stamp;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.bg_rx = Some(rx);
+            let drive_root = std::path::PathBuf::from(format!("{}:\\", m.drive));
+            let auto_cfg = p.auto_clean.clone();
+            std::thread::spawn(move || {
+                let spikes = if need_bloat_check {
+                    let mut tr = crate::scanner::growth::trends(&drive_root, true).unwrap_or_default();
+                    if tr.latest.is_none() {
+                        tr = crate::scanner::growth::trends(&drive_root, false).unwrap_or_default();
+                    }
+                    tr.bloat_spikes
+                } else {
+                    Vec::new()
+                };
+                let watchdog_ran = if need_watchdog {
+                    crate::actions::run_watchdog_clean(&auto_cfg)
+                        .ok()
+                        .map(|rep| (chrono::Local::now().timestamp(), rep))
+                } else {
+                    None
+                };
+                let _ = tx.send(BgTickResult {
+                    day,
+                    spikes,
+                    watchdog_ran,
+                });
+            });
+        }
         let ram = get_ram_summary();
         if ram.total_phys_bytes > 0 {
             let high = self.record(day, stamp, ram.memory_load_pct);
@@ -364,14 +472,69 @@ fn toggle_popup(hwnd: HWND) -> io::Result<()> {
         .spawn()?;
     Ok(())
 }
-pub fn report_requested() -> bool {
+fn own_main_window() -> Option<HWND> {
     unsafe {
-        let h = GetForegroundWindow();
+        let fg = GetForegroundWindow();
         let mut pid = 0;
-        GetWindowThreadProcessId(h, &mut pid);
-        pid == std::process::id()
-            && !RemovePropW(h, windows_sys::w!("DiskManagement.OpenGrowth")).is_null()
+        if !fg.is_null() {
+            GetWindowThreadProcessId(fg, &mut pid);
+            if pid == std::process::id() {
+                return Some(fg);
+            }
+        }
+        let h = FindWindowW(null(), windows_sys::w!("DiskManagement"));
+        if !h.is_null() {
+            pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == std::process::id() {
+                return Some(h);
+            }
+        }
+        None
     }
+}
+pub fn report_requested() -> bool {
+    let Some(h) = own_main_window() else {
+        return false;
+    };
+    unsafe { !RemovePropW(h, windows_sys::w!("DiskManagement.OpenGrowth")).is_null() }
+}
+pub fn handoff_scan(dir: &std::path::Path) -> io::Result<bool> {
+    let h = unsafe { FindWindowW(null(), windows_sys::w!("DiskManagement")) };
+    if h.is_null() {
+        return Ok(false);
+    }
+    let data = storage::data_dir();
+    fs::create_dir_all(&data)?;
+    let pending = data.join("pending-scan.txt");
+    let tmp = data.join(format!("pending-scan-{}.tmp", std::process::id()));
+    fs::write(&tmp, dir.to_string_lossy().as_bytes())?;
+    fs::rename(tmp, pending)?;
+    unsafe {
+        SetPropW(
+            h,
+            windows_sys::w!("DiskManagement.OpenScan"),
+            1usize as HANDLE,
+        );
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        SetForegroundWindow(h);
+        windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, null(), 0);
+    }
+    Ok(true)
+}
+pub fn scan_requested() -> Option<std::path::PathBuf> {
+    let h = own_main_window()?;
+    let signaled = unsafe { !RemovePropW(h, windows_sys::w!("DiskManagement.OpenScan")).is_null() };
+    if !signaled {
+        return None;
+    }
+    let pending = storage::data_dir().join("pending-scan.txt");
+    let raw = fs::read_to_string(&pending).ok()?;
+    let _ = fs::remove_file(&pending);
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| std::path::PathBuf::from(trimmed))
 }
 pub fn reload() {
     let hwnd = window();
@@ -542,7 +705,7 @@ pub fn run() -> io::Result<()> {
                         registered = add_icon(&mut n);
                     }
                     if now >= paused_until {
-                        samples.tick(&prefs, &mut history, &mut n);
+                        samples.tick(&mut prefs, &mut history, &mut n);
                         let bytes = serde_json::to_vec(&history)?;
                         if bytes != persisted {
                             let tmp = path.with_extension("tmp");

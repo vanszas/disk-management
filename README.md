@@ -13,7 +13,7 @@
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-6366F1.svg)](https://vanszas.github.io/disk-management/)
 [![Creator: vanszas](https://img.shields.io/badge/Creator-vanszas-1ED760.svg)](https://github.com/vanszas)
 
-[Download v0.2.0 (`.exe`)](https://github.com/vanszas/disk-management/releases/latest) · [Official Landing Page](https://vanszas.github.io/disk-management/) · [GitHub @vanszas](https://github.com/vanszas) · [Report a Bug](https://github.com/vanszas/disk-management/issues) · [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
+[Download v0.3.0 (`.exe`)](https://github.com/vanszas/disk-management/releases/latest) · [Changelog](CHANGELOG.md) · [Official Landing Page](https://vanszas.github.io/disk-management/) · [GitHub @vanszas](https://github.com/vanszas) · [Report a Bug](https://github.com/vanszas/disk-management/issues) · [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
 
 </div>
 
@@ -33,8 +33,9 @@
 
 ### Storage Analysis & Navigation
 - **Fast Drive & Folder Scanning**: Multi-threaded NTFS scanning with realistic **0–100% progress bar**, live speed (`files/s`), and ETA estimation (`Fast Scan` or full verification scan).
-- **Interactive Folder Explorer (`Disk Usage`)**: Browse subdirectories with **Back / Forward history**, **Up / Root**, and **clickable breadcrumbs** plus instant file-type filtering and search.
-- **Growth Tracking & Space Goals**: Daily/weekly/monthly storage snapshots (`.gz`-compressed locally) to catch sudden folder growth early.
+- **Interactive Folder Explorer & Squarified Treemap (`Disk Usage`)**: Switch between **List | Treemap** modes, browse subdirectories with **Back / Forward history**, **Up / Root**, **clickable breadcrumbs**, and **Keyboard Focus Bar navigation** (`ArrowUp`/`ArrowDown`, `Enter`, `Backspace`, `Delete` confirmation) plus instant file-type filtering and search.
+- **Growth Tracking, Bloat Spikes & Space Goals**: Daily/weekly/monthly storage snapshots (`.gz`-compressed locally) with sudden **Bloat Spike** detection, alert cards, and tray notifications.
+- **Windows Explorer Integration & Opt-In Watchdog**: One-click HKCU-only (no admin required) Explorer right-click `"Scan with DiskManagement"` menu (`--scan <path>` with single-instance handoff) and an opt-in 24h **Auto-Clean Watchdog** restricted strictly to safe allowlisted caches.
 - **Heavy Files & Duplicate Finder**: Fast size-bucket prefiltering paired with SHA-256 hash confirmation to safely locate redundant files.
 
 ### Safe Developer & AI Cache Cleanup
@@ -46,7 +47,7 @@
 - **GPU, Dedicated VRAM & Ollama Telemetry**: Live DXGI adapter monitoring showing GPU utilization, temperature, Dedicated VRAM vs. Shared GPU Memory pressure, per-process VRAM breakdown, and local Ollama resident models (`127.0.0.1:11434`).
 - **RAM & Focus Mode**: Process grouping, physical/commit RAM breakdown, and safe working-set trimming (`EmptyWorkingSet`) to reclaim memory without killing apps.
 - **Installed Apps, Startup & Background Tasks**: Detect unused/rarely-used installed programs, manage HKCU/HKLM startup entries, and inspect running services.
-- **Tray Quick Monitor Flyout**: Left-clicking the tray icon opens a compact Obsidian & Emerald popup showing CPU, GPU, Temp, RAM, and VRAM donut gauges, Today / Week / Month / Year disk usage, and an **Open App** button.
+- **Tray Quick Monitor Flyout**: Left-clicking the tray icon opens a compact Obsidian & Emerald popup showing CPU, GPU, Temp, RAM, and VRAM donut gauges, clickable **Top 3 Heavy Processes** peek drawers, 1-click **Trim RAM** & **Unload Ollama** actions, live **Disk & Network I/O sparklines**, Today / Week / Month / Year disk usage, and an **Open App** button.
 - **In-App GitHub Updater**: Checks the latest GitHub release automatically, downloads updates with 0–100% progress and SHA-256 verification, and cleanly restarts into the new version.
 - **Locksmith & WSL2 Tools**: Identify processes locking files/folders via Windows Restart Manager and reclaim space from WSL2 virtual disks.
 - **MCP Server Mode (`--mcp`)**: Built-in Model Context Protocol (`stdio`) interface for AI coding assistants to inspect drive usage safely (read-only/guided).
@@ -88,15 +89,15 @@
 ## Quick Start
 
 ### Option 1: Download Prebuilt Windows Binary (Recommended)
-1. Go to the [**v0.2.0 Release page**](https://github.com/vanszas/disk-management/releases/tag/v0.2.0).
-2. Download `disk-management-v0.2.0-windows-x64.exe`.
+1. Go to the [**v0.3.0 Release page**](https://github.com/vanszas/disk-management/releases/tag/v0.3.0).
+2. Download `disk-management-v0.3.0-windows-x64.exe`.
 3. Optionally verify its checksum against `SHA256SUMS.txt` in PowerShell:
    ```powershell
-   Get-FileHash .\disk-management-v0.2.0-windows-x64.exe -Algorithm SHA256
+   Get-FileHash .\disk-management-v0.3.0-windows-x64.exe -Algorithm SHA256
    ```
-4. Double-click to run — **no installation, no telemetry, no admin rights required** for normal drive scans and user cache cleanup.
+4. Double-click to run — **no installation, no telemetry, no admin rights required** for normal drive scans, Explorer HKCU integration, and user cache cleanup.
 
-> **Note on Windows SmartScreen**: Unsigned open-source binaries may trigger a first-run SmartScreen prompt until reputation builds up. You can inspect the entire Rust source code in this repository or compile from source below.
+> **Note on Windows SmartScreen**: Unsigned open-source binaries may trigger a first-run SmartScreen prompt until reputation builds up. You can inspect the entire Rust source code in this repository or compile from source below. See also the [Winget manifest template](packaging/winget/vanszas.DiskManagement.yaml).
 
 ### Option 2: Build from Source
 Requirements: **Rust (2024 edition)** and **Windows 10/11 SDK** (`rc.exe` is used by `build.rs` to embed [`assets/app_icon.ico`](assets/app_icon.ico)).
@@ -110,10 +111,11 @@ cargo build --release
 ```
 
 ### Optional CLI Flags
+- `--scan <path>`: Open and immediately scan a folder (hands off to an already-running `DiskManagement` window if present).
 - `--tray`: Start the lightweight Windows notification-area background monitor.
 - `--tray-popup`: Open the borderless Tray Quick Monitor flyout window.
 - `--mcp`: Start the stdio Model Context Protocol server (`src/mcp.rs`).
-- `--visual-audit <dir>`: Capture automated responsive layout verification screenshots.
+- `--visual-audit <dir>`: Capture automated responsive Light & Dark layout verification screenshots.
 - `--demo-screenshots <dir>`: Render sanitized sample screenshots for documentation.
 
 ---

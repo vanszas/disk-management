@@ -1,0 +1,38 @@
+# Winget singleton manifest template for DiskManagement.
+# Before submitting to microsoft/winget-pkgs:
+# 1. Update PackageVersion, ReleaseNotesUrl, and InstallerUrl for the target tag.
+# 2. Replace InstallerSha256 with the 64-char SHA-256 hash from SHA256SUMS.txt.
+# 3. Validate with: winget validate --manifest packaging\winget\vanszas.DiskManagement.yaml
+
+PackageIdentifier: vanszas.DiskManagement
+PackageVersion: 0.3.0
+PackageLocale: en-US
+Publisher: vanszas
+PublisherUrl: https://github.com/vanszas
+PublisherSupportUrl: https://github.com/vanszas/disk-management/issues
+Author: Ivan Susendra (vanszas)
+PackageName: DiskManagement
+PackageUrl: https://github.com/vanszas/disk-management
+License: MIT
+LicenseUrl: https://github.com/vanszas/disk-management/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Ivan Susendra (vanszas)
+ShortDescription: Fast, minimalist Windows disk space analyzer, safe dev cache cleaner, and live GPU/VRAM & RAM monitor.
+Moniker: diskmanagement
+Tags:
+  - disk-analyzer
+  - disk-usage
+  - cleaner
+  - gpu-monitor
+  - vram
+  - rust
+  - windows
+ReleaseNotesUrl: https://github.com/vanszas/disk-management/releases/tag/v0.3.0
+Installers:
+  - Architecture: x64
+    InstallerType: portable
+    InstallerUrl: https://github.com/vanszas/disk-management/releases/download/v0.3.0/disk-management-v0.3.0-windows-x64.exe
+    InstallerSha256: <REPLACE_WITH_SHA256_FROM_SHA256SUMS_TXT>
+    Commands:
+      - disk-management
+ManifestType: singleton
+ManifestVersion: 1.6.0

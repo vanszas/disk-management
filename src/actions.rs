@@ -1092,3 +1092,223 @@ pub fn spawn_empty_recycle_bin(tx: Sender<ScanMessage>, ctx: egui::Context) {
         ctx.request_repaint();
     });
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchdogCleanReport {
+    pub cleaned_targets: usize,
+    pub deleted_items: u64,
+    pub freed_bytes: u64,
+    pub skipped_targets: usize,
+}
+
+/// Validates that `dir` is safe for unattended watchdog cache cleaning.
+///
+/// Requires `PathSafety::AllowedCache` and `!user_protected`, and explicitly
+/// rejects Dev Bloat folders, AI model caches, OS/Program directories, and user folders.
+pub fn is_watchdog_eligible_dir(dir: &Path) -> bool {
+    if crate::storage::user_protected(dir, true) {
+        return false;
+    }
+    if classify_path_safety(dir) != PathSafety::AllowedCache {
+        return false;
+    }
+    let norm = crate::storage::normalized(dir);
+    let has_segment = |seg: &str| {
+        norm.find(seg).is_some_and(|pos| {
+            let end = pos + seg.len();
+            end == norm.len() || norm.as_bytes().get(end) == Some(&b'\\')
+        })
+    };
+
+    // Explicitly reject OS/system/program roots.
+    if norm.starts_with(r"c:\windows")
+        || norm.starts_with(r"c:\program files")
+        || norm.starts_with(r"c:\programdata")
+        || has_segment(r"\windows")
+    {
+        return false;
+    }
+
+    // Explicitly reject Dev Bloat, virtualization disks, and AI model weights.
+    const BLOCKED_SUFFIXES: &[&str] = &[
+        r"\node_modules",
+        r"\target",
+        r"\.venv",
+        r"\venv",
+        r"\deriveddatacache",
+        r"\.ollama\models",
+        r"\.cache\huggingface",
+        r"\.cache\torch",
+        r"\.nuget\packages",
+        r"\.gradle\caches",
+        r"\pnpm\store",
+        r"\docker\wsl\disk",
+    ];
+    !BLOCKED_SUFFIXES.iter().any(|s| has_segment(s))
+}
+
+fn clean_stale_cache_entries(dir: &Path, cutoff: Option<std::time::SystemTime>) -> (u64, u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut deleted = 0u64;
+    let mut freed = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if crate::storage::user_protected(&p, true) {
+            continue;
+        }
+        if matches!(classify_path_safety(&p), PathSafety::ProtectedSystem(_)) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            continue;
+        }
+        if let Some(cutoff_time) = cutoff {
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if modified > cutoff_time {
+                if meta.is_dir() {
+                    let (sub_del, sub_freed) = clean_stale_cache_entries(&p, cutoff);
+                    deleted += sub_del;
+                    freed = freed.saturating_add(sub_freed);
+                }
+                continue;
+            }
+        }
+        let est_bytes = if meta.is_dir() {
+            measure_dir_size(&p).0
+        } else {
+            meta.len()
+        };
+        if remove_allowlisted_entry(&p).is_ok() {
+            deleted += 1;
+            freed = freed.saturating_add(est_bytes);
+        }
+    }
+    (deleted, freed)
+}
+
+pub fn run_watchdog_clean(cfg: &crate::storage::AutoCleanConfig) -> Result<WatchdogCleanReport, String> {
+    let now_epoch = chrono::Local::now().timestamp();
+    run_watchdog_clean_at(cfg, now_epoch)
+}
+
+pub fn run_watchdog_clean_at(
+    cfg: &crate::storage::AutoCleanConfig,
+    now_epoch: i64,
+) -> Result<WatchdogCleanReport, String> {
+    if !cfg.enabled {
+        return Err("Auto-clean watchdog is disabled".to_string());
+    }
+    if cfg.last_run_epoch > 0 && now_epoch.saturating_sub(cfg.last_run_epoch) < 86_400 {
+        return Err("Auto-clean watchdog is within its 24h cooldown".to_string());
+    }
+
+    let candidates: Vec<PathBuf> = if cfg.target_allowlist.is_empty() {
+        crate::scanner::junk::scan_known_junk()
+            .into_iter()
+            .filter(|item| {
+                item.risk == crate::models::JunkRisk::Safe && item.category != "Dev Bloat"
+            })
+            .map(|item| item.path)
+            .collect()
+    } else {
+        cfg.target_allowlist.clone()
+    };
+
+    let cutoff = (cfg.max_cache_age_days > 0).then(|| {
+        std::time::SystemTime::now()
+            - std::time::Duration::from_secs(u64::from(cfg.max_cache_age_days) * 86_400)
+    });
+
+    let mut report = WatchdogCleanReport::default();
+    for dir in candidates {
+        if !dir.is_dir() {
+            report.skipped_targets += 1;
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            report.skipped_targets += 1;
+            continue;
+        };
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            report.skipped_targets += 1;
+            continue;
+        }
+        let Ok(canonical) = dir.canonicalize() else {
+            report.skipped_targets += 1;
+            continue;
+        };
+        if crate::storage::normalized(&dir) != crate::storage::normalized(&canonical) {
+            report.skipped_targets += 1;
+            continue;
+        }
+        if !is_watchdog_eligible_dir(&dir) {
+            report.skipped_targets += 1;
+            continue;
+        }
+
+        let (deleted, freed) = clean_stale_cache_entries(&dir, cutoff);
+        if deleted > 0 {
+            report.cleaned_targets += 1;
+            report.deleted_items += deleted;
+            report.freed_bytes = report.freed_bytes.saturating_add(freed);
+        }
+    }
+
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchdog_guards_reject_disabled_cooldown_and_unsafe_paths() {
+        let disabled = crate::storage::AutoCleanConfig::default();
+        assert!(run_watchdog_clean_at(&disabled, 200_000).is_err());
+
+        let cooldown = crate::storage::AutoCleanConfig {
+            enabled: true,
+            last_run_epoch: 100_000,
+            ..Default::default()
+        };
+        assert!(run_watchdog_clean_at(&cooldown, 100_000 + 3600).is_err());
+
+        assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Windows\Temp")));
+        assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Windows\System32")));
+        assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Users\Test\Documents")));
+        assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Projects\app\node_modules")));
+        assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Projects\app\target")));
+        assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Projects\app\.venv")));
+        assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Users\Test\.ollama\models")));
+        assert!(is_watchdog_eligible_dir(Path::new(
+            r"C:\Users\Test\AppData\Local\pip\Cache"
+        )));
+    }
+
+    #[test]
+    fn watchdog_skips_ineligible_allowlist_entries() {
+        let cfg = crate::storage::AutoCleanConfig {
+            enabled: true,
+            last_run_epoch: 0,
+            target_allowlist: vec![
+                PathBuf::from(r"C:\Windows\Temp"),
+                PathBuf::from(r"C:\Projects\repo\node_modules"),
+                PathBuf::from(r"C:\Users\Anyone\Documents"),
+            ],
+            ..Default::default()
+        };
+        let report = run_watchdog_clean_at(&cfg, 200_000).unwrap();
+        assert_eq!(report.cleaned_targets, 0);
+        assert_eq!(report.deleted_items, 0);
+        assert_eq!(report.skipped_targets, 3);
+    }
+}

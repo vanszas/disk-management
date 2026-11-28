@@ -29,6 +29,30 @@ pub struct Watch {
     pub weekly_gib: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoCleanConfig {
+    pub enabled: bool,
+    pub bloat_spike_gib: u64,
+    pub bloat_spike_pct: u8,
+    pub max_cache_age_days: u32,
+    pub target_allowlist: Vec<PathBuf>,
+    pub last_run_epoch: i64,
+}
+
+impl Default for AutoCleanConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bloat_spike_gib: 5,
+            bloat_spike_pct: 25,
+            max_cache_age_days: 14,
+            target_allowlist: Vec::new(),
+            last_run_epoch: 0,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -36,6 +60,10 @@ pub struct Preferences {
     pub low_gib: u64,
     pub protected: Vec<PathBuf>,
     pub watch: Vec<Watch>,
+    #[serde(default)]
+    pub explorer_context_menu: bool,
+    #[serde(default)]
+    pub auto_clean: AutoCleanConfig,
 }
 
 impl Default for Preferences {
@@ -45,6 +73,8 @@ impl Default for Preferences {
             low_gib: 20,
             protected: Vec::new(),
             watch: Vec::new(),
+            explorer_context_menu: false,
+            auto_clean: AutoCleanConfig::default(),
         }
     }
 }
@@ -638,5 +668,35 @@ mod tests {
         })();
         let cleanup = fs::remove_dir_all(&dir);
         result.and(cleanup)
+    }
+
+    #[test]
+    fn preferences_backward_compat_deserializes_legacy_json() {
+        let legacy = r#"{
+            "monitor": {
+                "enabled": true,
+                "autostart": false,
+                "daily": true,
+                "hour": 18,
+                "minute": 0,
+                "ram_alert": true,
+                "disk_alert": true,
+                "drive": "C"
+            },
+            "low_gib": 25,
+            "protected": [],
+            "watch": []
+        }"#;
+        let parsed: Preferences = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.low_gib, 25);
+        assert!(!parsed.explorer_context_menu);
+        assert_eq!(parsed.auto_clean, AutoCleanConfig::default());
+        assert!(!parsed.auto_clean.enabled);
+        assert_eq!(parsed.auto_clean.bloat_spike_gib, 5);
+        assert_eq!(parsed.auto_clean.bloat_spike_pct, 25);
+        assert_eq!(parsed.auto_clean.max_cache_age_days, 14);
+        assert!(parsed.auto_clean.target_allowlist.is_empty());
+        assert_eq!(parsed.auto_clean.last_run_epoch, 0);
+        assert!(parsed.monitor.bloat_alert);
     }
 }

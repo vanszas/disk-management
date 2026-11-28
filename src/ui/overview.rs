@@ -1163,6 +1163,79 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         });
 
         let mut drill_target: Option<PathBuf> = None;
+        let mut key_pop_drill = false;
+        let focus_state_id = ui.make_persistent_id("overview_focused_row_state");
+        let current_scope = state
+            .drill_stack
+            .last()
+            .map(|(p, _)| p.display().to_string())
+            .unwrap_or_else(|| report.scanned_drive.clone());
+        let (prev_scope, mut focused_row) = ui.ctx().data_mut(|d| {
+            d.get_temp::<(String, Option<usize>)>(focus_state_id)
+                .unwrap_or_default()
+        });
+        if prev_scope != current_scope {
+            focused_row = None;
+        }
+        focused_row = super::usage_view::clamp_focus_index(focused_row, active_folders.len());
+
+        let smart_confirm = ui.ctx().data_mut(|d| {
+            d.get_temp::<bool>(ui.make_persistent_id("overview_smart_clean_confirm"))
+                .unwrap_or(false)
+        });
+        let rb_confirm = ui.ctx().data_mut(|d| {
+            d.get_temp::<bool>(ui.make_persistent_id("overview_empty_rb_confirm"))
+                .unwrap_or(false)
+        });
+        let modal_or_prompt_active =
+            state.pending_folder_recycle.is_some() || smart_confirm || rb_confirm;
+        let allow_keys = !ui.ctx().egui_wants_keyboard_input() && !modal_or_prompt_active;
+        let mut key_nav_used = false;
+        let mut scroll_to_focused = false;
+        if allow_keys {
+            let (down, up, enter, back, del) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Backspace),
+                    i.key_pressed(egui::Key::Delete),
+                )
+            });
+            if down {
+                focused_row =
+                    super::usage_view::step_focus_index(focused_row, active_folders.len(), 1);
+                key_nav_used = true;
+                scroll_to_focused = true;
+            } else if up {
+                focused_row =
+                    super::usage_view::step_focus_index(focused_row, active_folders.len(), -1);
+                key_nav_used = true;
+                scroll_to_focused = true;
+            } else if enter {
+                if let Some(idx) = focused_row
+                    && let Some(folder) = active_folders.get(idx)
+                {
+                    drill_target = Some(folder.path.clone());
+                }
+            } else if back {
+                if !state.drill_stack.is_empty() {
+                    key_pop_drill = true;
+                    focused_row = None;
+                }
+            } else if del
+                && !state.action_busy
+                && let Some(idx) = focused_row
+                && let Some(folder) = active_folders.get(idx)
+                && classify_path_safety(&folder.path)
+                    .protected_reason()
+                    .is_none()
+            {
+                *state.pending_folder_recycle = Some(folder.path.clone());
+            }
+        }
+        let pointer_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.1);
+
         let focus_on = focus_bar_enabled();
         let hover_id = ui.make_persistent_id("overview_hovered_folder");
         if focus_on {
@@ -1183,6 +1256,19 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
             .id_salt("overview_folders_scroll")
             .auto_shrink([false, false])
             .show_rows(ui, 38.0, active_folders.len(), |ui, range| {
+                if scroll_to_focused
+                    && let Some(f_idx) = focused_row
+                    && !range.contains(&f_idx)
+                {
+                    let target_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(
+                            ui.min_rect().left(),
+                            ui.min_rect().top() + f_idx as f32 * 38.0,
+                        ),
+                        Vec2::new(10.0, 38.0),
+                    );
+                    ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+                }
                 let max_chars = ((name_w / 7.2) as usize).max(14);
                 for idx in range {
                     let folder = &active_folders[idx];
@@ -1191,7 +1277,12 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                     let base_fill = if idx % 2 == 0 { row_even() } else { row_odd() };
                     let row_id = ui.make_persistent_id(("overview_focus_row", &folder.path));
 
-                    let (_, row_hovered) = animated_focus_row(ui, row_id, base_fill, false, |ui, t| {
+                    let (row_resp, row_hovered) = animated_focus_row(
+                        ui,
+                        row_id,
+                        base_fill,
+                        focused_row == Some(idx),
+                        |ui, t| {
                         ui.horizontal(|ui| {
                             table_cell(ui, name_w, 24.0, false, |ui| {
                                 if focus_on && t > 0.01 {
@@ -1366,18 +1457,29 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                         });
                     });
                     if row_hovered {
+                        if !key_nav_used && (pointer_moved || focused_row.is_none()) {
+                            focused_row = Some(idx);
+                        }
                         next_hover = Some((
                             folder.name.clone(),
                             format_bytes(folder.size_bytes),
                             folder.path.display().to_string(),
                         ));
                     }
+                    if scroll_to_focused && focused_row == Some(idx) {
+                        row_resp.scroll_to_me(Some(egui::Align::Center));
+                    }
                     ui.add_space(2.0);
                 }
             });
-        ui.ctx().data_mut(|d| d.insert_temp(hover_id, next_hover));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(hover_id, next_hover);
+            d.insert_temp(focus_state_id, (current_scope, focused_row));
+        });
 
-        if let Some(target) = drill_target {
+        if key_pop_drill {
+            state.drill_stack.pop();
+        } else if let Some(target) = drill_target {
             out.on_action_started = Some(format!("Inspecting {}...", target.display()));
             spawn_drill_folder(target, state.action_tx.clone(), ui.ctx().clone());
         }

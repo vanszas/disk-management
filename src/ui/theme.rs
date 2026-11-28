@@ -1344,6 +1344,86 @@ pub fn capsule_bar_chart(
     }
 }
 
+pub fn mini_sparkline(ui: &mut egui::Ui, values: &[f32], color: Color32, height: f32) {
+    let w = ui.available_width().max(48.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height.max(12.0)), Sense::hover());
+    let p = ui.painter();
+    let pad_y = 2.5f32;
+    let y_bot = rect.bottom() - pad_y;
+    let y_top = (rect.top() + pad_y).min(y_bot);
+
+    let max_val = values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .fold(0.0f32, f32::max);
+
+    if values.is_empty() || max_val <= f32::EPSILON {
+        p.line_segment(
+            [
+                egui::Pos2::new(rect.left(), y_bot),
+                egui::Pos2::new(rect.right(), y_bot),
+            ],
+            Stroke::new(
+                1.3,
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110),
+            ),
+        );
+        return;
+    }
+
+    if values.len() == 1 {
+        let v = values[0];
+        let norm = if v.is_finite() && v >= 0.0 {
+            (v / max_val).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let y = egui::lerp(y_bot..=y_top, norm);
+        p.line_segment(
+            [egui::Pos2::new(rect.left(), y), egui::Pos2::new(rect.right(), y)],
+            Stroke::new(1.6, color),
+        );
+        return;
+    }
+
+    let n = values.len();
+    let pts: Vec<egui::Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let u = i as f32 / (n - 1) as f32;
+            let norm = if v.is_finite() && v >= 0.0 {
+                (v / max_val).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            egui::Pos2::new(
+                egui::lerp(rect.left()..=rect.right(), u),
+                egui::lerp(y_bot..=y_top, norm),
+            )
+        })
+        .collect();
+
+    let top_fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 68);
+    let bot_fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    let mut mesh = egui::Mesh::default();
+    for (idx, &pt) in pts.iter().enumerate() {
+        let base_idx = (idx * 2) as u32;
+        mesh.colored_vertex(pt, top_fill);
+        mesh.colored_vertex(egui::Pos2::new(pt.x, rect.bottom()), bot_fill);
+        if idx > 0 {
+            mesh.add_triangle(base_idx - 2, base_idx - 1, base_idx);
+            mesh.add_triangle(base_idx - 1, base_idx, base_idx + 1);
+        }
+    }
+    p.add(egui::Shape::mesh(std::sync::Arc::new(mesh)));
+    p.add(egui::Shape::line(pts.clone(), Stroke::new(1.6, color)));
+    if let Some(&last) = pts.last() {
+        p.circle_filled(last, 2.3, color);
+    }
+}
+
 pub fn table_cell(
     ui: &mut egui::Ui,
     width: f32,

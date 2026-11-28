@@ -271,10 +271,14 @@ mod tests {
 
     impl TestDirectory {
         fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "disk-management-test-{}-{}",
+                "disk-management-test-{}-{}-{}",
                 std::process::id(),
-                chrono::Utc::now().timestamp_nanos_opt().unwrap()
+                chrono::Utc::now().timestamp_nanos_opt().unwrap(),
+                n
             ));
             fs::create_dir(&path).unwrap();
             Self(path)
@@ -445,6 +449,39 @@ mod tests {
         assert_eq!(yearly.points[1].0, "Jun");
         assert_eq!(yearly.points[2].0, "Nov");
         assert_eq!(yearly.delta_bytes, Some((212 * gib) as i64));
+    }
+
+    #[test]
+    fn detects_bloat_spikes_between_last_two_daily_summaries() {
+        const GIB: u64 = 1 << 30;
+        let prev = DailySummary {
+            folders: BTreeMap::from([
+                (PathBuf::from(r"C:\Steady"), 10 * GIB),
+                (PathBuf::from(r"C:\SmallPct"), 100 * GIB),
+                (PathBuf::from(r"C:\Spiked"), 10 * GIB),
+                (PathBuf::from(r"C:\Shrank"), 20 * GIB),
+            ]),
+            ..Default::default()
+        };
+        let curr = DailySummary {
+            folders: BTreeMap::from([
+                (PathBuf::from(r"C:\Steady"), 11 * GIB),    // +1 GiB (< 5 GiB)
+                (PathBuf::from(r"C:\SmallPct"), 106 * GIB), // +6 GiB (+6% < 25%)
+                (PathBuf::from(r"C:\Spiked"), 18 * GIB),    // +8 GiB (+80% >= 25%)
+                (PathBuf::from(r"C:\NewBloat"), 6 * GIB),   // new +6 GiB (+100%)
+                (PathBuf::from(r"C:\Shrank"), 12 * GIB),    // shrank
+            ]),
+            ..Default::default()
+        };
+
+        let spikes = detect_bloat_spikes(&prev, &curr, 5 * GIB, 25.0);
+        assert_eq!(spikes.len(), 2);
+        assert_eq!(spikes[0].folder, PathBuf::from(r"C:\Spiked"));
+        assert_eq!(spikes[0].delta_bytes, 8 * GIB);
+        assert!((spikes[0].delta_pct - 80.0).abs() < 0.01);
+        assert_eq!(spikes[1].folder, PathBuf::from(r"C:\NewBloat"));
+        assert_eq!(spikes[1].delta_bytes, 6 * GIB);
+        assert!((spikes[1].delta_pct - 100.0).abs() < 0.01);
     }
 }
 
@@ -733,13 +770,56 @@ pub fn aggregate_series(
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct BloatSpike {
+    pub folder: PathBuf,
+    pub delta_bytes: u64,
+    pub delta_pct: f32,
+}
+
 #[derive(Default)]
 pub struct Trends {
     pub latest: Option<NaiveDate>,
     pub recurring: Vec<(PathBuf, usize, usize, u64)>,
     pub recurring_files: Vec<(PathBuf, usize, usize, u64)>,
     pub watch_alerts: Vec<(PathBuf, u64, u64)>,
+    pub bloat_spikes: Vec<BloatSpike>,
     pub free_forecast: Option<(u64, f64)>,
+}
+
+fn detect_bloat_spikes(
+    prev: &DailySummary,
+    curr: &DailySummary,
+    min_delta_bytes: u64,
+    min_delta_pct: f32,
+) -> Vec<BloatSpike> {
+    let mut spikes = Vec::new();
+    for (folder, &after) in &curr.folders {
+        let before = prev.folders.get(folder).copied().unwrap_or(0);
+        if after <= before {
+            continue;
+        }
+        let delta_bytes = after - before;
+        let delta_pct = if before > 0 {
+            (delta_bytes as f32 / before as f32) * 100.0
+        } else {
+            100.0
+        };
+        if delta_bytes >= min_delta_bytes && delta_pct >= min_delta_pct {
+            spikes.push(BloatSpike {
+                folder: folder.clone(),
+                delta_bytes,
+                delta_pct,
+            });
+        }
+    }
+    spikes.sort_unstable_by(|a, b| {
+        b.delta_bytes
+            .cmp(&a.delta_bytes)
+            .then_with(|| a.folder.cmp(&b.folder))
+    });
+    spikes.truncate(10);
+    spikes
 }
 
 fn summary_path(dir: &Path, date: NaiveDate) -> PathBuf {
@@ -874,6 +954,12 @@ pub fn trends(root: &Path, fast: bool) -> io::Result<Trends> {
     trends.recurring_files.truncate(10);
     let days = (*last_date - *first_date).num_days();
     let settings = crate::storage::preferences();
+    if summaries.len() >= 2 {
+        let prev = &summaries[summaries.len() - 2].1;
+        let min_bytes = settings.auto_clean.bloat_spike_gib.saturating_mul(1 << 30);
+        let min_pct = f32::from(settings.auto_clean.bloat_spike_pct);
+        trends.bloat_spikes = detect_bloat_spikes(prev, last, min_bytes, min_pct);
+    }
     if days > 0 {
         for watch in settings.watch {
             if let (Some(before), Some(after)) = (
