@@ -4,10 +4,11 @@ use crate::actions::{
 use crate::models::{format_bytes, DuplicateGroup, ScanMessage};
 use crate::scanner::duplicates::user_library_roots;
 use crate::ui::theme::{
-    card_frame, row_even, row_odd, status_crit, status_dot, status_safe, status_warn, table_cell,
-    table_header_frame, text_dim, text_muted, text_primary, truncate_middle,
+    BtnStyle, card_frame, row_btn, row_even, row_odd, status_badge, status_dot, status_safe,
+    status_warn, table_cell, table_header_frame, text_dim, text_muted, text_primary, toolbar_btn,
+    truncate_middle,
 };
-use egui::{Margin, RichText, ScrollArea, Stroke};
+use egui::{Margin, RichText, ScrollArea};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,18 +148,12 @@ pub fn render_duplicates_view(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if state.scanning {
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Stop").color(status_crit()))
-                            .stroke(Stroke::new(1.0, status_crit())),
-                    )
-                    .clicked()
-                {
+                if toolbar_btn(ui, "Stop", BtnStyle::Danger, true).clicked() {
                     if let Some(ref c) = state.cancel_flag {
                         c.store(true, Ordering::Relaxed);
                     }
                 }
-            } else if ui.button("Find Duplicates").clicked() {
+            } else if toolbar_btn(ui, "Find Duplicates", BtnStyle::Primary, true).clicked() {
                 let roots = match state.scope {
                     DupScope::UserLibraries => {
                         let libs = user_library_roots();
@@ -195,8 +190,7 @@ pub fn render_duplicates_view(
     if !groups.is_empty() {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("Auto-Select Older")
+            if row_btn(ui, "Auto-Select Older", BtnStyle::Secondary, true)
                 .on_hover_text("Keep the newest copy in each group and select older non-protected duplicates")
                 .clicked()
             {
@@ -210,7 +204,7 @@ pub fn render_duplicates_view(
                     }
                 }
             }
-            if ui.small_button("Select Safe Downloads").clicked() {
+            if row_btn(ui, "Select Safe Downloads", BtnStyle::Secondary, true).clicked() {
                 state.selected.clear();
                 state.confirm_batch = false;
                 for g in groups.iter() {
@@ -228,37 +222,26 @@ pub fn render_duplicates_view(
                     }
                 }
             }
-            if !state.selected.is_empty() && ui.small_button("Clear Selection").clicked() {
+            if !state.selected.is_empty()
+                && row_btn(ui, "Clear Selection", BtnStyle::Ghost, true).clicked()
+            {
                 state.selected.clear();
                 state.confirm_batch = false;
             }
             if !state.selected.is_empty() {
                 if !state.confirm_batch {
-                    if ui
-                        .add_enabled(
-                            !action_busy,
-                            egui::Button::new(
-                                RichText::new(format!("Recycle Selected ({})", state.selected.len()))
-                                    .size(11.5)
-                                    .color(status_warn()),
-                            )
-                            .small(),
-                        )
-                        .clicked()
+                    if row_btn(
+                        ui,
+                        &format!("Recycle Selected ({})", state.selected.len()),
+                        BtnStyle::Danger,
+                        !action_busy,
+                    )
+                    .clicked()
                     {
                         state.confirm_batch = true;
                     }
                 } else {
-                    if ui
-                        .add_enabled(
-                            !action_busy,
-                            egui::Button::new(
-                                RichText::new("Confirm Batch Recycle")
-                                    .size(11.5)
-                                    .color(status_crit()),
-                            )
-                            .small(),
-                        )
+                    if row_btn(ui, "Confirm Batch Recycle", BtnStyle::Danger, !action_busy)
                         .clicked()
                     {
                         let targets: Vec<PathBuf> = state.selected.drain().collect();
@@ -274,7 +257,7 @@ pub fn render_duplicates_view(
                         spawn_batch_recycle(targets, action_tx.clone(), ui.ctx().clone());
                         state.confirm_batch = false;
                     }
-                    if ui.small_button("Cancel").clicked() {
+                    if row_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
                         state.confirm_batch = false;
                     }
                 }
@@ -432,30 +415,15 @@ pub fn render_duplicates_view(
                                 );
                             });
 
-                            table_cell(ui, act_w, 20.0, true, |ui| {
+                            table_cell(ui, act_w, 24.0, true, |ui| {
                                 if let Some(ref reason) = row.protected_reason {
-                                    ui.add_enabled(
-                                        false,
-                                        egui::Button::new(
-                                            RichText::new("Protected").size(11.0).color(text_dim()),
-                                        )
-                                        .small(),
-                                    )
-                                    .on_disabled_hover_text(reason);
+                                    status_badge(ui, "Protected", text_dim())
+                                        .on_hover_text(reason);
                                 } else if state.pending_recycle.as_ref() == Some(&row.path) {
-                                    if ui.small_button("No").clicked() {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
                                         state.pending_recycle = None;
                                     }
-                                    if ui
-                                        .add_enabled(
-                                            !action_busy,
-                                            egui::Button::new(
-                                                RichText::new("Confirm")
-                                                    .size(11.0)
-                                                    .color(status_crit()),
-                                            )
-                                            .small(),
-                                        )
+                                    if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
                                         .clicked()
                                     {
                                         *on_action_started = Some(format!(
@@ -473,17 +441,12 @@ pub fn render_duplicates_view(
                                         );
                                         state.pending_recycle = None;
                                     }
-                                } else if ui
-                                    .add_enabled(
-                                        !action_busy,
-                                        egui::Button::new(RichText::new("Recycle").size(11.0))
-                                            .small(),
-                                    )
+                                } else if row_btn(ui, "Recycle", BtnStyle::Danger, !action_busy)
                                     .clicked()
                                 {
                                     state.pending_recycle = Some(row.path.clone());
                                 }
-                                if ui.small_button("Open").clicked() {
+                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
                                     open_in_explorer(&row.path);
                                 }
                             });

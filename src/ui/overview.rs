@@ -9,9 +9,9 @@ use crate::models::{
 use crate::safety::classify_path_safety;
 use crate::scanner::snapshot::save_storage_snapshot;
 use crate::ui::theme::{
-    accent, bg_elevated, bg_surface, border, card_frame, kpi_tile, row_even, row_odd, status_crit,
-    status_safe, status_warn, table_cell, table_header_frame, text_dim, text_muted, text_primary,
-    truncate_middle,
+    BtnStyle, accent, bg_elevated, bg_surface, border, card_frame, kpi_tile, row_btn, row_even,
+    row_odd, status_badge, status_crit, status_safe, status_warn, table_cell, table_header_frame,
+    text_dim, text_muted, text_primary, truncate_middle,
 };
 use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Sense, Stroke, Vec2};
 use std::collections::HashMap;
@@ -31,6 +31,7 @@ pub fn render_overview(
     action_tx: &Sender<ScanMessage>,
     on_action_started: &mut Option<String>,
     on_snapshot_saved: &mut Option<(StorageSnapshot, String)>,
+    on_scan_folder: &mut Option<PathBuf>,
 ) {
     // Aligned responsive drive cards (up to 4 per row, equal Y alignment, zero overlap)
     if !drives.is_empty() {
@@ -232,8 +233,7 @@ pub fn render_overview(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if report.scanned_drive.len() == 3
                     && report.scanned_drive.ends_with(":\\")
-                    && ui
-                        .add_enabled(!action_busy, egui::Button::new("Save Snapshot").small())
+                    && row_btn(ui, "Save Snapshot", BtnStyle::Secondary, !action_busy)
                         .on_hover_text("Save current folder sizes to compare future disk growth")
                         .clicked()
                 {
@@ -336,21 +336,10 @@ pub fn render_overview(
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if *confirming {
-                                if ui.small_button("Cancel").clicked() {
+                                if row_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
                                     *confirming = false;
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !action_busy,
-                                        egui::Button::new(
-                                            RichText::new("Confirm")
-                                                .size(11.5)
-                                                .color(status_safe()),
-                                        )
-                                        .small(),
-                                    )
-                                    .clicked()
-                                {
+                                if row_btn(ui, "Confirm", BtnStyle::Safe, !action_busy).clicked() {
                                     *confirming = false;
                                     spawn_smart_clean(
                                         safe_junk.clone(),
@@ -363,8 +352,7 @@ pub fn render_overview(
                                             .to_string(),
                                     );
                                 }
-                            } else if ui
-                                .add_enabled(!action_busy, egui::Button::new("Clean Safe").small())
+                            } else if row_btn(ui, "Clean Safe", BtnStyle::Safe, !action_busy)
                                 .clicked()
                             {
                                 *confirming = true;
@@ -394,19 +382,10 @@ pub fn render_overview(
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if *rb_confirm {
-                                if ui.small_button("Cancel").clicked() {
+                                if row_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
                                     *rb_confirm = false;
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !action_busy,
-                                        egui::Button::new(
-                                            RichText::new("Confirm Empty")
-                                                .size(11.5)
-                                                .color(status_crit()),
-                                        )
-                                        .small(),
-                                    )
+                                if row_btn(ui, "Confirm Empty", BtnStyle::Danger, !action_busy)
                                     .clicked()
                                 {
                                     *rb_confirm = false;
@@ -419,13 +398,11 @@ pub fn render_overview(
                                     spawn_empty_recycle_bin(action_tx.clone(), ui.ctx().clone());
                                     *on_started = Some("Emptying Recycle Bin...".to_string());
                                 }
-                            } else if ui
-                                .add_enabled(!action_busy, egui::Button::new("Empty").small())
-                                .clicked()
+                            } else if row_btn(ui, "Empty", BtnStyle::Danger, !action_busy).clicked()
                             {
                                 *rb_confirm = true;
                             }
-                            if ui.small_button("Open").clicked() {
+                            if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
                                 open_recycle_bin();
                             }
                         });
@@ -461,16 +438,23 @@ pub fn render_overview(
         let mut go_root = false;
         let mut go_back = false;
         let mut jump_idx: Option<usize> = None;
+        let current_drill = drill_stack.last().map(|(p, _)| p.clone());
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("<- Back")
+            if row_btn(ui, "<- Back", BtnStyle::Secondary, true)
                 .on_hover_text("Return to the previous folder")
                 .clicked()
             {
                 go_back = true;
             }
-            if drill_stack.len() > 1 && ui.small_button("Root").clicked() {
+            if drill_stack.len() > 1 && row_btn(ui, "Root", BtnStyle::Ghost, true).clicked() {
                 go_root = true;
+            }
+            if let Some(ref cur) = current_drill
+                && row_btn(ui, "Scan this folder", BtnStyle::Accent, !action_busy)
+                    .on_hover_text(format!("Run a live scan scoped to {}", cur.display()))
+                    .clicked()
+            {
+                *on_scan_folder = Some(cur.clone());
             }
             if ui.link("Root").clicked() {
                 go_root = true;
@@ -547,6 +531,13 @@ pub fn render_overview(
                         ));
                     }
                     ui.menu_button("Actions", |ui| {
+                        if ui
+                            .add_enabled(!action_busy, egui::Button::new("Scan this folder"))
+                            .clicked()
+                        {
+                            *on_scan_folder = Some(folder.path.clone());
+                            ui.close();
+                        }
                         if ui.button("Open location").clicked() {
                             open_in_explorer(&folder.path);
                             ui.close();
@@ -569,9 +560,7 @@ pub fn render_overview(
                 });
                 if pending_folder_recycle.as_ref() == Some(&folder.path) {
                     ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(!action_busy, egui::Button::new("Confirm removal"))
-                            .clicked()
+                        if row_btn(ui, "Confirm removal", BtnStyle::Danger, !action_busy).clicked()
                         {
                             *on_action_started = Some(format!("Removing folder {}…", folder.name));
                             spawn_recycle_path(
@@ -582,7 +571,7 @@ pub fn render_overview(
                             );
                             *pending_folder_recycle = None;
                         }
-                        if ui.small_button("Cancel").clicked() {
+                        if row_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
                             *pending_folder_recycle = None;
                         }
                     });
@@ -601,10 +590,10 @@ pub fn render_overview(
     let has_deltas = !folder_deltas.is_empty() && drill_stack.is_empty();
     let delta_w = if has_deltas { 86.0 } else { 0.0 };
     let fixed_pad = 16.0 + spacing * if has_deltas { 5.0 } else { 4.0 };
-    let files_w = 74.0;
-    let size_w = 84.0;
-    let act_w = 176.0;
-    let bar_w = (avail_w * 0.18).clamp(60.0, 160.0);
+    let files_w = 70.0;
+    let size_w = 82.0;
+    let act_w = 228.0;
+    let bar_w = (avail_w * 0.16).clamp(56.0, 150.0);
     let name_w = (avail_w - files_w - size_w - delta_w - act_w - bar_w - fixed_pad).max(110.0);
 
     table_header_frame().show(ui, |ui| {
@@ -647,7 +636,7 @@ pub fn render_overview(
     ScrollArea::vertical()
         .id_salt("overview_folders_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 28.0, active_folders.len(), |ui, range| {
+        .show_rows(ui, 32.0, active_folders.len(), |ui, range| {
             let max_chars = ((name_w / 7.2) as usize).max(14);
 
             for idx in range {
@@ -660,7 +649,7 @@ pub fn render_overview(
                     .inner_margin(Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            table_cell(ui, name_w, 20.0, false, |ui| {
+                            table_cell(ui, name_w, 24.0, false, |ui| {
                                 let label_resp = ui.add(
                                     egui::Label::new(
                                         RichText::new(truncate_middle(&folder.name, max_chars))
@@ -669,6 +658,9 @@ pub fn render_overview(
                                     )
                                     .sense(Sense::click()),
                                 );
+                                if label_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
                                 if label_resp
                                     .on_hover_text(format!(
                                         "Click to drill into {}",
@@ -680,7 +672,7 @@ pub fn render_overview(
                                 }
                             });
 
-                            table_cell(ui, bar_w, 20.0, false, |ui| {
+                            table_cell(ui, bar_w, 24.0, false, |ui| {
                                 let (rect, _) = ui.allocate_exact_size(
                                     Vec2::new(bar_w - 4.0, 6.0),
                                     Sense::hover(),
@@ -696,7 +688,7 @@ pub fn render_overview(
                                 );
                             });
 
-                            table_cell(ui, files_w, 20.0, true, |ui| {
+                            table_cell(ui, files_w, 24.0, true, |ui| {
                                 ui.label(
                                     RichText::new(folder.file_count.to_string())
                                         .size(11.5)
@@ -705,7 +697,7 @@ pub fn render_overview(
                                 );
                             });
 
-                            table_cell(ui, size_w, 20.0, true, |ui| {
+                            table_cell(ui, size_w, 24.0, true, |ui| {
                                 ui.label(
                                     RichText::new(format_bytes(folder.size_bytes))
                                         .size(12.0)
@@ -715,7 +707,7 @@ pub fn render_overview(
                             });
 
                             if has_deltas {
-                                table_cell(ui, delta_w, 20.0, true, |ui| {
+                                table_cell(ui, delta_w, 24.0, true, |ui| {
                                     if let Some(&diff) = folder_deltas.get(&folder.path) {
                                         let sign = if diff >= 0 { "+" } else { "-" };
                                         let col = if diff > 0 { status_warn() } else { status_safe() };
@@ -734,30 +726,15 @@ pub fn render_overview(
                                 });
                             }
 
-                            table_cell(ui, act_w, 20.0, true, |ui| {
+                            table_cell(ui, act_w, 24.0, true, |ui| {
                                 if let Some(reason) = protected {
-                                    ui.add_enabled(
-                                        false,
-                                        egui::Button::new(
-                                            RichText::new("Protected").size(11.0).color(text_dim()),
-                                        )
-                                        .small(),
-                                    )
-                                    .on_disabled_hover_text(reason);
+                                    status_badge(ui, "Protected", text_dim())
+                                        .on_hover_text(reason);
                                 } else if pending_folder_recycle.as_ref() == Some(&folder.path) {
-                                    if ui.small_button("No").clicked() {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
                                         *pending_folder_recycle = None;
                                     }
-                                    if ui
-                                        .add_enabled(
-                                            !action_busy,
-                                            egui::Button::new(
-                                                RichText::new("Confirm")
-                                                    .size(11.0)
-                                                    .color(status_crit()),
-                                            )
-                                            .small(),
-                                        )
+                                    if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
                                         .clicked()
                                     {
                                         *on_action_started =
@@ -770,20 +747,24 @@ pub fn render_overview(
                                         );
                                         *pending_folder_recycle = None;
                                     }
-                                } else if ui
-                                    .add_enabled(
-                                        !action_busy,
-                                        egui::Button::new(RichText::new("Delete").size(11.0))
-                                            .small(),
-                                    )
+                                } else if row_btn(ui, "Delete", BtnStyle::Danger, !action_busy)
                                     .clicked()
                                 {
                                     *pending_folder_recycle = Some(folder.path.clone());
                                 }
-                                if ui.small_button("Open").clicked() {
+                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
                                     open_in_explorer(&folder.path);
                                 }
-                                if ui.small_button("Drill").clicked() {
+                                if row_btn(ui, "Scan", BtnStyle::Accent, !action_busy)
+                                    .on_hover_text("Run a live scan scoped to this folder")
+                                    .clicked()
+                                {
+                                    *on_scan_folder = Some(folder.path.clone());
+                                }
+                                if row_btn(ui, "Drill", BtnStyle::Secondary, true)
+                                    .on_hover_text("Browse subfolders inside this directory")
+                                    .clicked()
+                                {
                                     drill_target = Some(folder.path.clone());
                                 }
                             });

@@ -1,8 +1,8 @@
 use crate::actions::{open_in_explorer, spawn_recycle_path};
 use crate::models::{HeavyFile, ScanMessage, format_bytes};
 use crate::ui::theme::{
-    row_even, row_odd, status_crit, status_warn, text_dim, text_muted, text_primary, status_dot,
-    table_cell, table_header_frame, truncate_middle,
+    BtnStyle, row_btn, row_even, row_odd, status_badge, status_dot, status_warn, table_cell,
+    table_header_frame, text_dim, text_muted, text_primary, truncate_middle,
 };
 use egui::{Margin, RichText, ScrollArea};
 use std::path::PathBuf;
@@ -286,30 +286,15 @@ pub fn render_files_view(
                                 );
                             });
 
-                            table_cell(ui, act_w, 20.0, true, |ui| {
+                            table_cell(ui, act_w, 24.0, true, |ui| {
                                 if let Some(ref reason) = file.protected_reason {
-                                    ui.add_enabled(
-                                        false,
-                                        egui::Button::new(
-                                            RichText::new("Protected").size(11.0).color(text_dim()),
-                                        )
-                                        .small(),
-                                    )
-                                    .on_disabled_hover_text(reason);
+                                    status_badge(ui, "Protected", text_dim())
+                                        .on_hover_text(reason);
                                 } else if state.pending_recycle.as_ref() == Some(&file.path) {
-                                    if ui.small_button("No").clicked() {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
                                         state.pending_recycle = None;
                                     }
-                                    if ui
-                                        .add_enabled(
-                                            !action_busy,
-                                            egui::Button::new(
-                                                RichText::new("Confirm")
-                                                    .size(11.0)
-                                                    .color(status_crit()),
-                                            )
-                                            .small(),
-                                        )
+                                    if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
                                         .clicked()
                                     {
                                         *on_action_started =
@@ -322,17 +307,12 @@ pub fn render_files_view(
                                         );
                                         state.pending_recycle = None;
                                     }
-                                } else if ui
-                                    .add_enabled(
-                                        !action_busy,
-                                        egui::Button::new(RichText::new("Recycle").size(11.0))
-                                            .small(),
-                                    )
+                                } else if row_btn(ui, "Recycle", BtnStyle::Danger, !action_busy)
                                     .clicked()
                                 {
                                     state.pending_recycle = Some(file.path.clone());
                                 }
-                                if ui.small_button("Open").clicked() {
+                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
                                     open_in_explorer(&file.path);
                                 }
                             });

@@ -1,8 +1,8 @@
 use crate::actions::{open_in_explorer, spawn_junk_cleanup};
 use crate::models::{JunkItem, JunkRisk, ScanMessage, format_bytes};
 use crate::ui::theme::{
-    row_even, row_odd, status_safe, status_warn, text_dim, text_muted, text_primary, status_dot,
-    table_cell, table_header_frame, truncate_middle,
+    BtnStyle, row_btn, row_even, row_odd, status_dot, status_warn, table_cell,
+    table_header_frame, text_dim, text_muted, text_primary, toolbar_btn, truncate_middle,
 };
 use egui::{Margin, RichText, ScrollArea};
 use std::path::PathBuf;
@@ -47,13 +47,13 @@ pub fn render_junk_view(
 
     // Compact toolbar
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Select Safe").clicked() {
+        if toolbar_btn(ui, "Select Safe", BtnStyle::Safe, true).clicked() {
             for item in items.iter_mut() {
                 item.selected = item.risk == JunkRisk::Safe;
             }
             state.confirm_clean = false;
         }
-        if ui.button("Clear").clicked() {
+        if toolbar_btn(ui, "Clear", BtnStyle::Ghost, true).clicked() {
             for item in items.iter_mut() {
                 item.selected = false;
             }
@@ -73,12 +73,13 @@ pub fn render_junk_view(
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(
-                    selected_count > 0 && !action_busy,
-                    egui::Button::new(format!("Review cleanup ({selected_count})")),
-                )
-                .clicked()
+            if toolbar_btn(
+                ui,
+                &format!("Review cleanup ({selected_count})"),
+                BtnStyle::Primary,
+                selected_count > 0 && !action_busy,
+            )
+            .clicked()
             {
                 state.confirm_clean = true;
             }
@@ -103,11 +104,7 @@ pub fn render_junk_view(
                 let count = items.iter().filter(|item| item.selected).count();
                 ui.label(format!("{count} targets · {} estimated", format_bytes(selected_bytes)));
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            count > 0 && !action_busy,
-                            egui::Button::new("Confirm Cleanup"),
-                        )
+                    if toolbar_btn(ui, "Confirm Cleanup", BtnStyle::Safe, count > 0 && !action_busy)
                         .clicked()
                     {
                         let targets: Vec<(PathBuf, bool, u64)> = items
@@ -123,7 +120,7 @@ pub fn render_junk_view(
                         spawn_junk_cleanup(targets, action_tx.clone(), ui.ctx().clone());
                         state.confirm_clean = false;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if toolbar_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
                         state.confirm_clean = false;
                     }
                 });
@@ -204,7 +201,7 @@ pub fn render_junk_view(
     let cat_w = 110.0;
     let files_w = 72.0;
     let size_w = 88.0;
-    let act_w = 140.0;
+    let act_w = 148.0;
     let name_w = (avail_w - check_w - cat_w - files_w - size_w - act_w - fixed_pad).max(140.0);
 
     // Sortable Header
@@ -289,7 +286,7 @@ pub fn render_junk_view(
     ScrollArea::vertical()
         .id_salt("junk_table_scroll")
         .auto_shrink([false, false])
-        .show_rows(ui, 30.0, indices.len(), |ui, range| {
+        .show_rows(ui, 32.0, indices.len(), |ui, range| {
             let max_chars = ((name_w / 7.2) as usize).max(18);
             for row_i in range {
                 let idx = indices[row_i];
@@ -308,15 +305,15 @@ pub fn render_junk_view(
                     .inner_margin(Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            table_cell(ui, check_w, 20.0, false, |ui| {
+                            table_cell(ui, check_w, 24.0, false, |ui| {
                                 ui.checkbox(&mut items[idx].selected, "");
                             });
 
-                            table_cell(ui, name_w, 20.0, false, |ui| {
+                            table_cell(ui, name_w, 24.0, false, |ui| {
                                 status_dot(
                                     ui,
                                     match risk {
-                                        JunkRisk::Safe => status_safe(),
+                                        JunkRisk::Safe => crate::ui::theme::status_safe(),
                                         JunkRisk::Review => status_warn(),
                                     },
                                 );
@@ -329,11 +326,11 @@ pub fn render_junk_view(
                                 .on_hover_text(format!("{name}\n{desc}\n{full_path}"));
                             });
 
-                            table_cell(ui, cat_w, 20.0, false, |ui| {
+                            table_cell(ui, cat_w, 24.0, false, |ui| {
                                 ui.label(RichText::new(&category).size(11.5).color(text_muted()));
                             });
 
-                            table_cell(ui, files_w, 20.0, true, |ui| {
+                            table_cell(ui, files_w, 24.0, true, |ui| {
                                 ui.label(
                                     RichText::new(file_count.to_string())
                                         .size(11.5)
@@ -342,7 +339,7 @@ pub fn render_junk_view(
                                 );
                             });
 
-                            table_cell(ui, size_w, 20.0, true, |ui| {
+                            table_cell(ui, size_w, 24.0, true, |ui| {
                                 ui.label(
                                     RichText::new(format_bytes(size_bytes))
                                         .size(12.0)
@@ -351,22 +348,12 @@ pub fn render_junk_view(
                                 );
                             });
 
-                            table_cell(ui, act_w, 20.0, true, |ui| {
+                            table_cell(ui, act_w, 24.0, true, |ui| {
                                 if state.pending_row_clean.as_ref() == Some(&path_clone) {
-                                    if ui.small_button("No").clicked() {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
                                         state.pending_row_clean = None;
                                     }
-                                    if ui
-                                        .add_enabled(
-                                            !action_busy,
-                                            egui::Button::new(
-                                                RichText::new("Confirm")
-                                                    .size(11.0)
-                                                    .color(status_safe()),
-                                            )
-                                            .small(),
-                                        )
-                                        .clicked()
+                                    if row_btn(ui, "Confirm", BtnStyle::Safe, !action_busy).clicked()
                                     {
                                         *on_action_started = Some(format!("Cleaning {name}..."));
                                         spawn_junk_cleanup(
@@ -376,17 +363,17 @@ pub fn render_junk_view(
                                         );
                                         state.pending_row_clean = None;
                                     }
-                                } else if ui
-                                    .add_enabled(
-                                        !action_busy,
-                                        egui::Button::new(RichText::new("Clean").size(11.0))
-                                            .small(),
-                                    )
-                                    .clicked()
-                                {
-                                    state.pending_row_clean = Some(path_clone.clone());
+                                } else {
+                                    let clean_style = if risk == JunkRisk::Safe {
+                                        BtnStyle::Safe
+                                    } else {
+                                        BtnStyle::Danger
+                                    };
+                                    if row_btn(ui, "Clean", clean_style, !action_busy).clicked() {
+                                        state.pending_row_clean = Some(path_clone.clone());
+                                    }
                                 }
-                                if ui.small_button("Open").clicked() {
+                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
                                     open_in_explorer(&path_clone);
                                 }
                             });

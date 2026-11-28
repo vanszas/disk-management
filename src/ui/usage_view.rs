@@ -9,6 +9,21 @@ use std::sync::{
 type Dataset = (bool, chrono::NaiveDate, growth::Capture);
 type ResultData = Result<Option<(Arc<Dataset>, Usage)>, String>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UsageAction {
+    None,
+    RescanCurrent,
+    ScanFolder(PathBuf),
+    ResetToDrive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    None,
+    Drill,
+    Scan,
+}
+
 #[derive(Default)]
 pub struct UsageView {
     scope: Option<(PathBuf, bool)>,
@@ -114,7 +129,8 @@ impl UsageView {
         fast: bool,
         label: &str,
         enabled: bool,
-    ) -> bool {
+        is_folder_scoped: bool,
+    ) -> UsageAction {
         let scope = (root.to_owned(), fast);
         if self.scope.as_ref() != Some(&scope) {
             *self = Self {
@@ -155,63 +171,126 @@ impl UsageView {
                 Some("Reading saved scan index..."),
             );
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
-            return false;
+            return UsageAction::None;
         }
         self.pending_started = None;
         if let Some(err) = &self.error {
             ui.label(format!("Could not read disk usage: {err}"));
-            if ui.button("Retry").clicked() {
+            if super::theme::toolbar_btn(ui, "Retry", super::theme::BtnStyle::Secondary, true).clicked() {
                 self.request(ui);
             }
-            return false;
+            return UsageAction::None;
         }
         let (Some(data), Some(usage)) = (&self.data, &self.result) else {
-            return super::scan_prompt(
+            return if super::scan_prompt(
                 ui,
                 "Scan this location to see what uses space.",
                 label,
                 enabled,
-            );
+            ) {
+                UsageAction::RescanCurrent
+            } else {
+                UsageAction::None
+            };
         };
+        let mut action = UsageAction::None;
         let mut refresh = false;
         let mut next_folder: Option<PathBuf> = None;
         let mut nav_from_history = false;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!self.history.is_empty(), egui::Button::new("<- Back"))
-                .on_hover_text("Return to the previous folder you browsed")
-                .clicked()
+            if super::theme::toolbar_btn(
+                ui,
+                "<- Back",
+                super::theme::BtnStyle::Secondary,
+                !self.history.is_empty(),
+            )
+            .on_hover_text("Return to the previous folder you browsed")
+            .clicked()
                 && let Some(prev) = self.history.pop()
             {
                 self.forward.push(self.folder.clone());
                 next_folder = Some(prev);
                 nav_from_history = true;
             }
-            if ui
-                .add_enabled(!self.forward.is_empty(), egui::Button::new("Forward ->"))
-                .on_hover_text("Go forward to the next folder")
-                .clicked()
+            if super::theme::toolbar_btn(
+                ui,
+                "Forward ->",
+                super::theme::BtnStyle::Secondary,
+                !self.forward.is_empty(),
+            )
+            .on_hover_text("Go forward to the next folder")
+            .clicked()
                 && let Some(fwd) = self.forward.pop()
             {
                 self.history.push(self.folder.clone());
                 next_folder = Some(fwd);
                 nav_from_history = true;
             }
-            if ui
-                .add_enabled(self.folder != root, egui::Button::new("Up"))
-                .on_hover_text("Go to parent folder")
-                .clicked()
+            if super::theme::toolbar_btn(
+                ui,
+                "Up",
+                super::theme::BtnStyle::Secondary,
+                self.folder != root,
+            )
+            .on_hover_text("Go to parent folder")
+            .clicked()
             {
                 next_folder = self.folder.parent().map(Path::to_owned);
             }
-            if ui
-                .add_enabled(self.folder != root, egui::Button::new("Root"))
-                .clicked()
+            if super::theme::toolbar_btn(
+                ui,
+                "Root",
+                super::theme::BtnStyle::Ghost,
+                self.folder != root,
+            )
+            .clicked()
             {
                 next_folder = Some(root.to_owned());
             }
-            if ui.button("Open folder").clicked() {
+            if super::theme::toolbar_btn(
+                ui,
+                "Open folder",
+                super::theme::BtnStyle::Secondary,
+                true,
+            )
+            .clicked()
+            {
                 open_in_explorer(&self.folder);
+            }
+            let scan_lbl = if self.folder == root && !is_folder_scoped {
+                "Rescan"
+            } else {
+                "Scan this folder"
+            };
+            if super::theme::toolbar_btn(
+                ui,
+                scan_lbl,
+                super::theme::BtnStyle::Primary,
+                enabled,
+            )
+            .on_hover_text(format!(
+                "Run a fresh live scan scoped to {}",
+                self.folder.display()
+            ))
+            .clicked()
+            {
+                action = if self.folder == root {
+                    UsageAction::RescanCurrent
+                } else {
+                    UsageAction::ScanFolder(self.folder.clone())
+                };
+            }
+            if is_folder_scoped
+                && super::theme::toolbar_btn(
+                    ui,
+                    "Full drive",
+                    super::theme::BtnStyle::Ghost,
+                    enabled,
+                )
+                .on_hover_text("Switch scope back to the full selected drive")
+                .clicked()
+            {
+                action = UsageAction::ResetToDrive;
             }
         });
         if let Ok(rel) = self.folder.strip_prefix(root) {
@@ -265,14 +344,16 @@ impl UsageView {
                     .desired_width(ui.available_width().min(220.))
                     .hint_text("Find files"),
             );
-            if ui.button("Search").clicked()
+            if super::theme::toolbar_btn(ui, "Search", super::theme::BtnStyle::Secondary, true)
+                .clicked()
                 || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 self.search = self.input.trim().to_lowercase();
                 refresh = true;
             }
             if (!self.search.is_empty() || self.kind.is_some())
-                && ui.button("Clear filters").clicked()
+                && super::theme::toolbar_btn(ui, "Clear filters", super::theme::BtnStyle::Ghost, true)
+                    .clicked()
             {
                 self.input.clear();
                 self.search.clear();
@@ -307,9 +388,9 @@ impl UsageView {
                 }
                 let row_w = (ui.available_width() - 14.0).max(260.0);
                 let spacing = ui.spacing().item_spacing.x;
-                let wide_row = row_w >= 540.0;
-                let size_w = 132.0;
-                let act_w = 132.0;
+                let wide_row = row_w >= 580.0;
+                let size_w = 128.0;
+                let act_w = 166.0;
                 let name_w = (row_w - size_w - act_w - spacing * 2.0).max(120.0);
 
                 for (path, bytes, folder) in &usage.rows {
@@ -332,7 +413,13 @@ impl UsageView {
                                     |ui| {
                                         ui.set_min_width(name_w);
                                         ui.set_max_width(name_w);
-                                        clip(ui, &relative, true);
+                                        if *folder {
+                                            if clickable_folder(ui, &relative, path) {
+                                                next_folder = Some(path.clone());
+                                            }
+                                        } else {
+                                            clip(ui, &relative, false);
+                                        }
                                     },
                                 );
                                 ui.allocate_ui_with_layout(
@@ -351,8 +438,12 @@ impl UsageView {
                                     |ui| {
                                         ui.set_min_width(act_w);
                                         ui.set_max_width(act_w);
-                                        if file_actions(ui, path, *folder) {
-                                            next_folder = Some(path.clone());
+                                        match file_actions(ui, path, *folder, enabled, true) {
+                                            RowAction::Drill => next_folder = Some(path.clone()),
+                                            RowAction::Scan => {
+                                                action = UsageAction::ScanFolder(path.clone());
+                                            }
+                                            RowAction::None => {}
                                         }
                                     },
                                 );
@@ -360,11 +451,21 @@ impl UsageView {
                         } else {
                             ui.vertical(|ui| {
                                 ui.set_max_width(row_w);
-                                clip(ui, &relative, true);
+                                if *folder {
+                                    if clickable_folder(ui, &relative, path) {
+                                        next_folder = Some(path.clone());
+                                    }
+                                } else {
+                                    clip(ui, &relative, false);
+                                }
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(format_bytes(*bytes));
-                                    if file_actions(ui, path, *folder) {
-                                        next_folder = Some(path.clone());
+                                    match file_actions(ui, path, *folder, enabled, false) {
+                                        RowAction::Drill => next_folder = Some(path.clone()),
+                                        RowAction::Scan => {
+                                            action = UsageAction::ScanFolder(path.clone());
+                                        }
+                                        RowAction::None => {}
                                     }
                                 });
                                 ui.add(egui::ProgressBar::new(share).desired_height(3.));
@@ -396,8 +497,29 @@ impl UsageView {
         if refresh {
             self.request(ui);
         }
-        false
+        action
     }
+}
+
+fn clickable_folder(ui: &mut egui::Ui, label: &str, full_path: &Path) -> bool {
+    let resp = ui.add(
+        egui::Label::new(
+            egui::RichText::new(label)
+                .strong()
+                .color(super::theme::text_primary()),
+        )
+        .truncate()
+        .sense(egui::Sense::click()),
+    );
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(format!(
+        "Click to drill into {}",
+        full_path.display()
+    ))
+    .clicked()
 }
 
 fn type_label(kind: &str) -> &str {
@@ -504,19 +626,87 @@ mod tests {
     }
 }
 
-fn file_actions(ui: &mut egui::Ui, path: &Path, folder: bool) -> bool {
-    let browse = folder && ui.small_button("Browse").clicked();
-    ui.menu_button("⋯", |ui| {
-        if ui.button("Open in Explorer").clicked() {
+fn file_actions(
+    ui: &mut egui::Ui,
+    path: &Path,
+    folder: bool,
+    enabled: bool,
+    rtl: bool,
+) -> RowAction {
+    let mut act = RowAction::None;
+    let draw_menu = |ui: &mut egui::Ui, act: &mut RowAction| {
+        ui.menu_button("⋯", |ui| {
+            if folder
+                && ui
+                    .add_enabled(enabled, egui::Button::new("Scan this folder"))
+                    .clicked()
+            {
+                *act = RowAction::Scan;
+                ui.close();
+            }
+            if ui.button("Open in Explorer").clicked() {
+                open_in_explorer(path);
+                ui.close();
+            }
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(path.display().to_string());
+                ui.close();
+            }
+        })
+        .response
+        .on_hover_text("More actions");
+    };
+
+    if rtl {
+        draw_menu(ui, &mut act);
+        if folder {
+            if super::theme::row_btn(
+                ui,
+                "Scan",
+                super::theme::BtnStyle::Accent,
+                enabled,
+            )
+            .on_hover_text("Run a live scan scoped to this folder")
+            .clicked()
+            {
+                act = RowAction::Scan;
+            }
+            if super::theme::row_btn(ui, "Drill", super::theme::BtnStyle::Secondary, true)
+                .on_hover_text("Browse subfolders inside this directory")
+                .clicked()
+            {
+                act = RowAction::Drill;
+            }
+        } else if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true)
+            .clicked()
+        {
             open_in_explorer(path);
-            ui.close();
         }
-        if ui.button("Copy path").clicked() {
-            ui.ctx().copy_text(path.display().to_string());
-            ui.close();
+    } else {
+        if folder {
+            if super::theme::row_btn(ui, "Drill", super::theme::BtnStyle::Secondary, true)
+                .on_hover_text("Browse subfolders inside this directory")
+                .clicked()
+            {
+                act = RowAction::Drill;
+            }
+            if super::theme::row_btn(
+                ui,
+                "Scan",
+                super::theme::BtnStyle::Accent,
+                enabled,
+            )
+            .on_hover_text("Run a live scan scoped to this folder")
+            .clicked()
+            {
+                act = RowAction::Scan;
+            }
+        } else if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true)
+            .clicked()
+        {
+            open_in_explorer(path);
         }
-    })
-    .response
-    .on_hover_text("File actions");
-    browse
+        draw_menu(ui, &mut act);
+    }
+    act
 }

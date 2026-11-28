@@ -3,8 +3,9 @@ use crate::actions::{
 };
 use crate::models::{format_bytes, RamSnapshot, ScanMessage};
 use crate::ui::theme::{
-    card_frame, status_dot, table_cell, table_header_frame, truncate_middle, accent, bg_elevated,
-    row_even, row_odd, status_crit, status_safe, status_warn, text_dim, text_muted, text_primary,
+    BtnStyle, accent, bg_elevated, card_frame, row_btn, row_even, row_odd, status_badge,
+    status_crit, status_dot, status_safe, status_warn, table_cell, table_header_frame, text_dim,
+    text_muted, text_primary, toolbar_btn, truncate_middle,
 };
 use egui::{CornerRadius, Margin, RichText, ScrollArea, Sense, Vec2};
 use std::collections::HashMap;
@@ -215,8 +216,7 @@ pub fn render_ram_view(
         ui.checkbox(&mut state.group_by_app, "Group by App");
         ui.checkbox(&mut state.auto_refresh, "Auto-refresh (2s)");
 
-        if ui
-            .add_enabled(!action_busy, egui::Button::new("Trim RAM"))
+        if toolbar_btn(ui, "Trim RAM", BtnStyle::Secondary, !action_busy)
             .on_hover_text("Reclaim idle working-set memory from background user processes")
             .clicked()
         {
@@ -226,34 +226,27 @@ pub fn render_ram_view(
 
         if !focus_targets.is_empty() {
             if !state.confirm_focus_mode {
-                if ui
-                    .add_enabled(
-                        !action_busy,
-                        egui::Button::new(
-                            RichText::new(format!(
-                                "Focus Mode (-{})",
-                                format_bytes(focus_bytes)
-                            ))
-                            .color(status_warn()),
-                        ),
-                    )
-                    .on_hover_text(
-                        "Close non-critical background apps (Steam, Discord, Spotify, Riot, WhatsApp, etc.) to reclaim RAM.",
-                    )
-                    .clicked()
+                if toolbar_btn(
+                    ui,
+                    &format!("Focus Mode (-{})", format_bytes(focus_bytes)),
+                    BtnStyle::Accent,
+                    !action_busy,
+                )
+                .on_hover_text(
+                    "Close non-critical background apps (Steam, Discord, Spotify, Riot, WhatsApp, etc.) to reclaim RAM.",
+                )
+                .clicked()
                 {
                     state.confirm_focus_mode = true;
                 }
             } else {
-                if ui
-                    .add_enabled(
-                        !action_busy,
-                        egui::Button::new(
-                            RichText::new(format!("Confirm Close ({} procs)", focus_targets.len()))
-                                .color(status_crit()),
-                        ),
-                    )
-                    .clicked()
+                if toolbar_btn(
+                    ui,
+                    &format!("Confirm Close ({} procs)", focus_targets.len()),
+                    BtnStyle::Danger,
+                    !action_busy,
+                )
+                .clicked()
                 {
                     let targets: Vec<(u32, String)> =
                         focus_targets.into_iter().map(|(pid, n, _)| (pid, n)).collect();
@@ -261,14 +254,14 @@ pub fn render_ram_view(
                     spawn_focus_reclaim(targets, action_tx.clone(), ui.ctx().clone());
                     state.confirm_focus_mode = false;
                 }
-                if ui.button("Cancel").clicked() {
+                if toolbar_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
                     state.confirm_focus_mode = false;
                 }
             }
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Refresh").clicked() {
+            if toolbar_btn(ui, "Refresh", BtnStyle::Secondary, true).clicked() {
                 state.last_refresh = Instant::now();
                 spawn_ram_refresh(action_tx.clone(), ui.ctx().clone());
             }
@@ -465,31 +458,16 @@ pub fn render_ram_view(
                                 );
                             });
 
-                            table_cell(ui, act_w, 20.0, true, |ui| {
+                            table_cell(ui, act_w, 24.0, true, |ui| {
                                 if let Some(ref reason) = row.protected_reason {
-                                    ui.add_enabled(
-                                        false,
-                                        egui::Button::new(
-                                            RichText::new("Protected").size(11.0).color(text_dim()),
-                                        )
-                                        .small(),
-                                    )
-                                    .on_disabled_hover_text(reason);
+                                    status_badge(ui, "Protected", text_dim())
+                                        .on_hover_text(reason);
                                 } else if let Some(pid) = row.pid_for_kill {
                                     if state.pending_kill == Some(pid) {
-                                        if ui.small_button("No").clicked() {
+                                        if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
                                             state.pending_kill = None;
                                         }
-                                        if ui
-                                            .add_enabled(
-                                                !action_busy,
-                                                egui::Button::new(
-                                                    RichText::new("Confirm")
-                                                        .size(11.0)
-                                                        .color(status_crit()),
-                                                )
-                                                .small(),
-                                            )
+                                        if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
                                             .clicked()
                                         {
                                             *on_action_started = Some(format!(
@@ -504,29 +482,20 @@ pub fn render_ram_view(
                                             );
                                             state.pending_kill = None;
                                         }
-                                    } else if ui
-                                        .add_enabled(
-                                            !action_busy,
-                                            egui::Button::new(RichText::new("End").size(11.0))
-                                                .small(),
-                                        )
+                                    } else if row_btn(ui, "End", BtnStyle::Danger, !action_busy)
                                         .clicked()
                                     {
                                         state.pending_kill = Some(pid);
                                     }
                                 } else {
-                                    ui.label(
-                                        RichText::new("Grouped")
-                                            .size(10.5)
-                                            .color(text_dim()),
-                                    )
-                                    .on_hover_text("Uncheck 'Group by App' to end an individual PID");
+                                    status_badge(ui, "Grouped", text_dim())
+                                        .on_hover_text("Uncheck 'Group by App' to end an individual PID");
                                 }
 
-                                if !row.exe_path.is_empty() {
-                                    if ui.small_button("Open").clicked() {
-                                        open_in_explorer(Path::new(&row.exe_path));
-                                    }
+                                if !row.exe_path.is_empty()
+                                    && row_btn(ui, "Open", BtnStyle::Secondary, true).clicked()
+                                {
+                                    open_in_explorer(Path::new(&row.exe_path));
                                 }
                             });
                         });

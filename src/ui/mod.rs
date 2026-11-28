@@ -34,7 +34,7 @@ use crate::ui::ram_view::{RamViewState, render_ram_view};
 use crate::ui::services_view::{ServicesViewState, render_services_view};
 use crate::ui::startup_view::{StartupViewState, render_startup_view};
 use crate::ui::theme::{
-    accent, accent_subtle, AppTheme, status_crit, status_safe, status_warn, text_dim,
+    AppTheme, status_crit, status_safe, status_warn, text_dim,
     text_primary, ThemeMode, apply_app_theme, truncate_middle,
 };
 use egui::{RichText, Stroke};
@@ -617,6 +617,13 @@ fn write_rgba_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::
 }
 
 impl DiskApp {
+    fn scan_specific_folder(&mut self, ctx: &egui::Context, folder: PathBuf) {
+        self.folder_input = folder.display().to_string();
+        self.folder_scope = Some(folder);
+        self.drill_stack.clear();
+        self.trigger_scan(ctx);
+    }
+
     fn scan_target(&self) -> PathBuf {
         self.folder_scope
             .clone()
@@ -1245,28 +1252,34 @@ impl DiskApp {
             .show(ui, |ui| {
                 let render_controls = |ui: &mut egui::Ui, app: &mut DiskApp| {
                     if app.scanning {
-                        let stop_btn = egui::Button::new(
-                            RichText::new("Stop").size(12.0).color(status_crit()),
+                        if theme::toolbar_btn(
+                            ui,
+                            "Stop",
+                            theme::BtnStyle::Danger,
+                            app.scan_phase != "Saving history",
                         )
-                        .stroke(Stroke::new(1.0, status_crit()));
-                        if ui.add_enabled(app.scan_phase != "Saving history", stop_btn).clicked() {
+                        .clicked()
+                        {
                             if let Some(ref cancel) = app.scan_cancel {
                                 cancel.store(true, Ordering::Relaxed);
                             }
                         }
-                    } else {
-                        let scan_btn = egui::Button::new(
-                            RichText::new(app.scan_label()).size(12.0).color(text_primary()),
-                        )
-                        .fill(accent_subtle())
-                        .stroke(Stroke::new(1.0, accent()));
-                        if ui.add_enabled(!app.action_busy, scan_btn).clicked() {
-                            app.trigger_scan(&ctx);
-                        }
+                    } else if theme::toolbar_btn(
+                        ui,
+                        app.scan_label(),
+                        theme::BtnStyle::Primary,
+                        !app.action_busy,
+                    )
+                    .clicked()
+                    {
+                        app.trigger_scan(&ctx);
                     }
 
                     ui.add_enabled_ui(!app.scanning, |ui| ui.horizontal_wrapped(|ui| {
-                    if app.folder_scope.is_some() && ui.button("Use drive").clicked() {
+                    if app.folder_scope.is_some()
+                        && theme::toolbar_btn(ui, "Use drive", theme::BtnStyle::Ghost, true)
+                            .clicked()
+                    {
                         app.folder_scope = None;
                     }
                     egui::ComboBox::from_id_salt("drive_selector")
@@ -1537,10 +1550,14 @@ impl DiskApp {
                         }
                         ui.add_space(8.);
                         ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(!self.scanning && !self.action_busy, egui::Button::new("Browse Folder..."))
-                                .on_hover_text("Pick a folder with Windows Explorer to scan")
-                                .clicked()
+                            if theme::toolbar_btn(
+                                ui,
+                                "Browse Folder...",
+                                theme::BtnStyle::Secondary,
+                                !self.scanning && !self.action_busy,
+                            )
+                            .on_hover_text("Pick a folder with Windows Explorer to scan")
+                            .clicked()
                             {
                                 crate::actions::spawn_pick_folder(self.action_tx.clone(), ctx.clone());
                             }
@@ -1549,15 +1566,18 @@ impl DiskApp {
                                     .hint_text(r"Or paste folder path, e.g. C:\Users\Name\Downloads")
                                     .desired_width((ui.available_width() - 220.0).clamp(160.0, 360.0)),
                             );
-                            if ui
-                                .add_enabled(!self.scanning && !self.action_busy, egui::Button::new("Scan Folder"))
-                                .clicked()
+                            if theme::toolbar_btn(
+                                ui,
+                                "Scan Folder",
+                                theme::BtnStyle::Primary,
+                                !self.scanning && !self.action_busy,
+                            )
+                            .clicked()
                             {
                                 let path = std::path::Path::new(self.folder_input.trim());
                                 match path.canonicalize() {
                                     Ok(path) if path.is_dir() && std::path::Path::new(self.folder_input.trim()).is_absolute() => {
-                                        self.folder_scope = Some(path);
-                                        self.trigger_scan(&ctx);
+                                        self.scan_specific_folder(&ctx, path);
                                     }
                                     _ => self.action_status = Some("Enter an existing absolute folder path.".into()),
                                 }
@@ -1565,6 +1585,7 @@ impl DiskApp {
                         });
                         ui.add_space(8.);
                         let old_drive = self.selected_drive.clone();
+                        let mut scan_folder_req: Option<PathBuf> = None;
                         render_overview(
                             ui,
                             &self.drives,
@@ -1578,9 +1599,13 @@ impl DiskApp {
                             &self.action_tx,
                             &mut started_msg,
                             &mut saved_snapshot,
+                            &mut scan_folder_req,
                         );
                         if self.selected_drive != old_drive {
                             self.folder_scope = None;
+                        }
+                        if let Some(folder) = scan_folder_req {
+                            self.scan_specific_folder(&ctx, folder);
                         }
                         if self.report.is_none() {
                             self.prompt_scan(ui, "Scan this location to see what takes up space.");
@@ -1619,8 +1644,22 @@ impl DiskApp {
                     Tab::Usage => {
                         let root = self.scan_target();
                         let label = self.scan_label();
-                        if self.usage_view.render(ui, &root, self.fast_mode, label, !self.scanning && !self.action_busy) {
-                            self.trigger_scan(&ctx);
+                        match self.usage_view.render(
+                            ui,
+                            &root,
+                            self.fast_mode,
+                            label,
+                            !self.scanning && !self.action_busy,
+                            self.folder_scope.is_some(),
+                        ) {
+                            usage_view::UsageAction::None => {}
+                            usage_view::UsageAction::RescanCurrent => self.trigger_scan(&ctx),
+                            usage_view::UsageAction::ScanFolder(path) => {
+                                self.scan_specific_folder(&ctx, path);
+                            }
+                            usage_view::UsageAction::ResetToDrive => {
+                                self.folder_scope = None;
+                            }
                         }
                     }
                     Tab::Growth => {
@@ -1851,5 +1890,5 @@ fn table_viewport(ui: &mut egui::Ui, render: impl FnOnce(&mut egui::Ui)) {
 
 fn scan_prompt(ui: &mut egui::Ui, message: &str, label: &str, enabled: bool) -> bool {
     ui.label(message);
-    ui.add_enabled(enabled, egui::Button::new(label)).clicked()
+    theme::toolbar_btn(ui, label, theme::BtnStyle::Primary, enabled).clicked()
 }

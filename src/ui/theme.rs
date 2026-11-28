@@ -195,34 +195,190 @@ pub fn apply_app_theme(ctx: &egui::Context, theme: &AppTheme) {
     visuals.extreme_bg_color = c.elevated;
 
     visuals.widgets.noninteractive.bg_fill = c.surface;
+    visuals.widgets.noninteractive.weak_bg_fill = c.surface;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, c.border);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(5);
 
-    visuals.widgets.inactive.bg_fill = c.elevated;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, c.border);
+    let btn_border = if theme.mode == ThemeMode::Dark {
+        Color32::from_rgb(56, 65, 82)
+    } else {
+        Color32::from_rgb(203, 213, 225)
+    };
+    let btn_fill = if theme.mode == ThemeMode::Dark {
+        Color32::from_rgb(28, 34, 46)
+    } else {
+        Color32::from_rgb(255, 255, 255)
+    };
+    let btn_hover = if theme.mode == ThemeMode::Dark {
+        Color32::from_rgb(38, 46, 62)
+    } else {
+        Color32::from_rgb(241, 245, 249)
+    };
+
+    visuals.widgets.inactive.bg_fill = btn_fill;
+    visuals.widgets.inactive.weak_bg_fill = btn_fill;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, btn_border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
 
-    visuals.widgets.hovered.bg_fill = c.hover;
+    visuals.widgets.hovered.bg_fill = btn_hover;
+    visuals.widgets.hovered.weak_bg_fill = btn_hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, c.primary);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
 
     visuals.widgets.active.bg_fill = c.primary_subtle;
+    visuals.widgets.active.weak_bg_fill = c.primary_subtle;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, c.primary);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, c.foreground);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.corner_radius = CornerRadius::same(5);
+
+    visuals.widgets.open.bg_fill = btn_hover;
+    visuals.widgets.open.weak_bg_fill = btn_hover;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, c.primary);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, c.foreground);
+    visuals.widgets.open.corner_radius = CornerRadius::same(5);
 
     visuals.selection.bg_fill = c.primary_subtle;
     visuals.selection.stroke = Stroke::new(1.0, c.primary);
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    style.spacing.button_padding = egui::vec2(8.0, 4.0);
+    style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+    style.spacing.button_padding = egui::vec2(10.0, 4.0);
+    style.spacing.interact_size.y = 24.0;
     style.spacing.window_margin = Margin::same(theme.spacing.md as i8);
 
     ctx.set_global_style(style);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtnStyle {
+    Primary,
+    Secondary,
+    Ghost,
+    Accent,
+    Safe,
+    Danger,
+}
+
+fn btn_palette(style: BtnStyle) -> (Color32, Color32, Color32) {
+    let light = LIGHT_MODE.load(Ordering::Relaxed);
+    let c = colors();
+    match (style, light) {
+        (BtnStyle::Primary, false) => (
+            Color32::from_rgb(37, 99, 235),
+            Color32::from_rgb(59, 130, 246),
+            Color32::WHITE,
+        ),
+        (BtnStyle::Primary, true) => (
+            Color32::from_rgb(37, 99, 235),
+            Color32::from_rgb(29, 78, 216),
+            Color32::WHITE,
+        ),
+        (BtnStyle::Secondary, false) => (
+            Color32::from_rgb(30, 36, 48),
+            Color32::from_rgb(56, 65, 82),
+            c.foreground,
+        ),
+        (BtnStyle::Secondary, true) => (
+            Color32::WHITE,
+            Color32::from_rgb(203, 213, 225),
+            c.foreground,
+        ),
+        (BtnStyle::Ghost, false) => (
+            Color32::TRANSPARENT,
+            Color32::from_rgb(46, 54, 70),
+            c.muted_foreground,
+        ),
+        (BtnStyle::Ghost, true) => (
+            Color32::TRANSPARENT,
+            Color32::from_rgb(226, 232, 240),
+            c.muted_foreground,
+        ),
+        (BtnStyle::Accent, false) => (
+            Color32::from_rgb(23, 37, 61),
+            Color32::from_rgba_unmultiplied(59, 130, 246, 165),
+            Color32::from_rgb(147, 197, 253),
+        ),
+        (BtnStyle::Accent, true) => (
+            Color32::from_rgb(239, 246, 255),
+            Color32::from_rgba_unmultiplied(37, 99, 235, 150),
+            Color32::from_rgb(29, 78, 216),
+        ),
+        (BtnStyle::Safe, false) => (
+            Color32::from_rgb(16, 43, 36),
+            Color32::from_rgba_unmultiplied(16, 185, 129, 155),
+            Color32::from_rgb(52, 211, 153),
+        ),
+        (BtnStyle::Safe, true) => (
+            Color32::from_rgb(236, 253, 245),
+            Color32::from_rgba_unmultiplied(16, 148, 105, 155),
+            Color32::from_rgb(4, 120, 87),
+        ),
+        (BtnStyle::Danger, false) => (
+            Color32::from_rgb(46, 22, 27),
+            Color32::from_rgba_unmultiplied(239, 68, 68, 155),
+            Color32::from_rgb(248, 113, 113),
+        ),
+        (BtnStyle::Danger, true) => (
+            Color32::from_rgb(254, 242, 242),
+            Color32::from_rgba_unmultiplied(214, 38, 38, 150),
+            Color32::from_rgb(185, 28, 28),
+        ),
+    }
+}
+
+pub fn styled_btn(
+    ui: &mut egui::Ui,
+    label: &str,
+    style: BtnStyle,
+    enabled: bool,
+    height: f32,
+    text_size: f32,
+    radius: u8,
+) -> egui::Response {
+    let (fill, stroke, text_col) = btn_palette(style);
+    let c = colors();
+    let fg = if enabled { text_col } else { c.dim_foreground };
+    let bg = if enabled { fill } else { Color32::TRANSPARENT };
+    let border_col = if enabled { stroke } else { c.border };
+    let mut text = RichText::new(label).size(text_size).color(fg);
+    if matches!(style, BtnStyle::Primary) {
+        text = text.strong();
+    }
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .fill(bg)
+            .stroke(Stroke::new(1.0, border_col))
+            .corner_radius(CornerRadius::same(radius))
+            .min_size(Vec2::new(0.0, height)),
+    )
+}
+
+#[inline]
+pub fn row_btn(ui: &mut egui::Ui, label: &str, style: BtnStyle, enabled: bool) -> egui::Response {
+    styled_btn(ui, label, style, enabled, 22.0, 11.5, 5)
+}
+
+#[inline]
+pub fn toolbar_btn(ui: &mut egui::Ui, label: &str, style: BtnStyle, enabled: bool) -> egui::Response {
+    styled_btn(ui, label, style, enabled, 26.0, 12.0, 6)
+}
+
+pub fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 18);
+    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 95);
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(11.0).color(color));
+        })
+        .response
 }
 
 pub fn card_frame() -> egui::Frame {

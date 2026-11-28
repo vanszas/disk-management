@@ -1,8 +1,9 @@
 use crate::actions::{open_in_explorer, spawn_refresh_apps, spawn_uninstall_app};
 use crate::models::{format_bytes, InstalledApp, ScanMessage, UsageStatus};
 use crate::ui::theme::{
-    status_dot, table_cell, table_header_frame, truncate_middle, row_even, row_odd, status_crit,
-    status_safe, status_warn, text_dim, text_muted, text_primary,
+    BtnStyle, row_btn, row_even, row_odd, status_badge, status_crit, status_dot, status_safe,
+    status_warn, table_cell, table_header_frame, text_dim, text_muted, text_primary,
+    truncate_middle,
 };
 use egui::{Margin, RichText, ScrollArea};
 use std::sync::mpsc::Sender;
@@ -258,31 +259,16 @@ pub fn render_apps_view(
                                 );
                             });
 
-                            table_cell(ui, act_w, 20.0, true, |ui| {
+                            table_cell(ui, act_w, 24.0, true, |ui| {
                                 if let Some(ref reason) = app.protected_reason {
-                                    ui.add_enabled(
-                                        false,
-                                        egui::Button::new(
-                                            RichText::new("Protected").size(11.0).color(text_dim()),
-                                        )
-                                        .small(),
-                                    )
-                                    .on_disabled_hover_text(reason);
+                                    status_badge(ui, "Protected", text_dim())
+                                        .on_hover_text(reason);
                                 } else if let Some(ref cmd) = app.uninstall_string {
                                     if state.pending_uninstall.as_ref() == Some(&app_key) {
-                                        if ui.small_button("No").clicked() {
+                                        if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
                                             state.pending_uninstall = None;
                                         }
-                                        if ui
-                                            .add_enabled(
-                                                !action_busy,
-                                                egui::Button::new(
-                                                    RichText::new("Confirm")
-                                                        .size(11.0)
-                                                        .color(status_crit()),
-                                                )
-                                                .small(),
-                                            )
+                                        if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy)
                                             .clicked()
                                         {
                                             *on_action_started = Some(format!(
@@ -297,22 +283,20 @@ pub fn render_apps_view(
                                             );
                                             state.pending_uninstall = None;
                                         }
-                                    } else if ui
-                                        .add_enabled(
-                                            !action_busy,
-                                            egui::Button::new(
-                                                RichText::new("Uninstall").size(11.0),
-                                            )
-                                            .small(),
-                                        )
-                                        .clicked()
+                                    } else if row_btn(
+                                        ui,
+                                        "Uninstall",
+                                        BtnStyle::Danger,
+                                        !action_busy,
+                                    )
+                                    .clicked()
                                     {
                                         state.pending_uninstall = Some(app_key);
                                     }
                                 }
 
                                 if let Some(ref loc) = app.install_location {
-                                    if ui.small_button("Folder").clicked() {
+                                    if row_btn(ui, "Folder", BtnStyle::Secondary, true).clicked() {
                                         open_in_explorer(loc);
                                     }
                                 }
