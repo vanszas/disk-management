@@ -7,12 +7,13 @@
 **Fast, minimalist Windows disk space analyzer, developer cache cleaner, and live GPU/VRAM & RAM monitor — compiled into a single native Rust executable.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3B82F6.svg)](LICENSE)
-[![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-10B981.svg)](https://github.com/vanszas/disk-management/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/github/v/release/vanszas/disk-management?label=Release&color=10B981)](https://github.com/vanszas/disk-management/releases/latest)
 [![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078D6.svg)](https://github.com/vanszas/disk-management/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20egui-orange.svg)](Cargo.toml)
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-6366F1.svg)](https://vanszas.github.io/disk-management/)
+[![Creator: vanszas](https://img.shields.io/badge/Creator-vanszas-1ED760.svg)](https://github.com/vanszas)
 
-[Download v0.1.0 (`.exe`)](https://github.com/vanszas/disk-management/releases/latest) · [Official Landing Page](https://vanszas.github.io/disk-management/) · [Report a Bug](https://github.com/vanszas/disk-management/issues) · [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
+[Download v0.2.0 (`.exe`)](https://github.com/vanszas/disk-management/releases/latest) · [Official Landing Page](https://vanszas.github.io/disk-management/) · [GitHub @vanszas](https://github.com/vanszas) · [Report a Bug](https://github.com/vanszas/disk-management/issues) · [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
 
 </div>
 
@@ -45,6 +46,8 @@
 - **GPU, Dedicated VRAM & Ollama Telemetry**: Live DXGI adapter monitoring showing GPU utilization, temperature, Dedicated VRAM vs. Shared GPU Memory pressure, per-process VRAM breakdown, and local Ollama resident models (`127.0.0.1:11434`).
 - **RAM & Focus Mode**: Process grouping, physical/commit RAM breakdown, and safe working-set trimming (`EmptyWorkingSet`) to reclaim memory without killing apps.
 - **Installed Apps, Startup & Background Tasks**: Detect unused/rarely-used installed programs, manage HKCU/HKLM startup entries, and inspect running services.
+- **Tray Quick Monitor Flyout**: Left-clicking the tray icon opens a compact Obsidian & Emerald popup showing CPU, GPU, Temp, RAM, and VRAM donut gauges, Today / Week / Month / Year disk usage, and an **Open App** button.
+- **In-App GitHub Updater**: Checks the latest GitHub release automatically, downloads updates with 0–100% progress and SHA-256 verification, and cleanly restarts into the new version.
 - **Locksmith & WSL2 Tools**: Identify processes locking files/folders via Windows Restart Manager and reclaim space from WSL2 virtual disks.
 - **MCP Server Mode (`--mcp`)**: Built-in Model Context Protocol (`stdio`) interface for AI coding assistants to inspect drive usage safely (read-only/guided).
 
@@ -85,11 +88,11 @@
 ## Quick Start
 
 ### Option 1: Download Prebuilt Windows Binary (Recommended)
-1. Go to the [**v0.1.0 Release page**](https://github.com/vanszas/disk-management/releases/tag/v0.1.0).
-2. Download `disk-management-v0.1.0-windows-x64.exe`.
+1. Go to the [**v0.2.0 Release page**](https://github.com/vanszas/disk-management/releases/tag/v0.2.0).
+2. Download `disk-management-v0.2.0-windows-x64.exe`.
 3. Optionally verify its checksum against `SHA256SUMS.txt` in PowerShell:
    ```powershell
-   Get-FileHash .\disk-management-v0.1.0-windows-x64.exe -Algorithm SHA256
+   Get-FileHash .\disk-management-v0.2.0-windows-x64.exe -Algorithm SHA256
    ```
 4. Double-click to run — **no installation, no telemetry, no admin rights required** for normal drive scans and user cache cleanup.
 
@@ -107,6 +110,8 @@ cargo build --release
 ```
 
 ### Optional CLI Flags
+- `--tray`: Start the lightweight Windows notification-area background monitor.
+- `--tray-popup`: Open the borderless Tray Quick Monitor flyout window.
 - `--mcp`: Start the stdio Model Context Protocol server (`src/mcp.rs`).
 - `--visual-audit <dir>`: Capture automated responsive layout verification screenshots.
 - `--demo-screenshots <dir>`: Render sanitized sample screenshots for documentation.
