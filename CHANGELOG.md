@@ -11,7 +11,8 @@ For maintainers: add user-visible changes under **Unreleased**, then move them i
 - **Settings → Background monitoring** shows whether Windows registered the icon and offers **Retry tray icon**. If the icon is registered, check the hidden-icons arrow near the clock.
 
 ### Changed
-- The app links directly to this changelog. GitHub releases use the matching version's notes from this file.
+- **Settings → What's New** shows the full changelog inside the app, even offline. When a newer version is available, its release notes appear at the top before you download it.
+- GitHub releases use the matching version's notes from this file.
 
 ### What you need to do
 - Turn on **Enable tray monitor** to show the icon. Turn on **Start in the tray when I sign in** if you want it after signing in to Windows.

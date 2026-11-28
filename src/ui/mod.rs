@@ -166,6 +166,7 @@ pub struct DiskApp {
     update_checking: bool,
     update_checked_startup: bool,
     update_info: Option<crate::updater::ReleaseInfo>,
+    show_changelog: bool,
     update_downloading: bool,
     update_progress: Option<(u64, u64)>,
     update_staged: Option<PathBuf>,
@@ -284,6 +285,7 @@ impl Default for DiskApp {
             update_checking: false,
             update_checked_startup: false,
             update_info: None,
+            show_changelog: false,
             update_downloading: false,
             update_progress: None,
             update_staged: None,
@@ -1271,10 +1273,9 @@ impl DiskApp {
                     ctx.open_url(egui::OpenUrl::new_tab(crate::updater::GITHUB_REPO_URL));
                 }
 
-                ui.hyperlink_to(
-                    "Changelog",
-                    "https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md",
-                );
+                if ui.button("What's New").clicked() {
+                    self.show_changelog = true;
+                }
                 let rel_url = self
                     .update_info
                     .as_ref()
@@ -1359,26 +1360,37 @@ impl DiskApp {
                         );
                     }
                 });
-                if info.is_newer && !info.body.trim().is_empty() {
-                    let preview: String = info
-                        .body
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .take(3)
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    if !preview.is_empty() {
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(theme::truncate_middle(&preview, 140))
-                                .size(11.0)
-                                .color(theme::text_muted()),
-                        );
-                    }
-                }
+
             }
         });
+        if self.show_changelog {
+            let modal = egui::Modal::new(egui::Id::unique("whats_new")).show(ctx, |ui| {
+                let viewport = ctx.content_rect();
+                ui.set_width((viewport.width() - 40.0).clamp(160.0, 620.0));
+                ui.heading("What's New");
+                ui.weak(format!("Running version {}", crate::updater::CURRENT_VERSION));
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height((viewport.height() - 140.0).max(80.0))
+                    .show(ui, |ui| {
+                        if let Some(info) = self.update_info.as_ref().filter(|info| info.is_newer) {
+                            ui.heading(format!("Available update {}", info.tag));
+                            if info.body.trim().is_empty() {
+                                ui.label("Release notes are unavailable for this update.");
+                            } else {
+                                render_changelog_notes(ui, &info.body);
+                            }
+                            ui.separator();
+                        }
+                        render_changelog_notes(ui, include_str!("../../CHANGELOG.md"));
+                    });
+                ui.separator();
+                ui.button("Close").clicked()
+            });
+            if modal.inner || modal.should_close() {
+                self.show_changelog = false;
+            }
+        }
     }
 
     fn navigation(&mut self, ui: &mut egui::Ui, wide: bool) {
@@ -2401,6 +2413,7 @@ mod layout_tests {
                     Tab::StorageSettings,
                 ] {
                     app.active_tab = tab;
+                    app.show_changelog = tab == Tab::StorageSettings;
                     let mut input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -2421,6 +2434,26 @@ mod layout_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+fn render_changelog_notes(ui: &mut egui::Ui, notes: &str) {
+    for line in notes.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if let Some(section) = line.strip_prefix("## ") {
+            ui.add_space(8.0);
+            ui.heading(if section == "[Unreleased]" {
+                "Included in this build · pending release".to_owned()
+            } else {
+                section.replace(['[', ']'], "")
+            });
+        } else if let Some(heading) = line.strip_prefix("### ") {
+            ui.add_space(4.0);
+            ui.strong(heading);
+        } else if let Some(item) = line.strip_prefix("- ") {
+            ui.label(format!("• {}", item.replace("**", "").replace('`', "")));
+        } else if !line.starts_with("# ") && !line.starts_with("For maintainers:") {
+            ui.label(line.replace("**", ""));
         }
     }
 }
