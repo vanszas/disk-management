@@ -167,6 +167,7 @@ pub struct DiskApp {
     update_checked_startup: bool,
     update_info: Option<crate::updater::ReleaseInfo>,
     show_changelog: bool,
+    changelog_version: usize,
     update_downloading: bool,
     update_progress: Option<(u64, u64)>,
     update_staged: Option<PathBuf>,
@@ -286,6 +287,7 @@ impl Default for DiskApp {
             update_checked_startup: false,
             update_info: None,
             show_changelog: false,
+            changelog_version: 0,
             update_downloading: false,
             update_progress: None,
             update_staged: None,
@@ -519,7 +521,7 @@ impl DiskApp {
     }
 
     fn step_visual_audit(&mut self, ctx: &egui::Context) {
-        const SHOTS: [(&str, Tab, f32, f32, ThemeMode); 18] = [
+        const SHOTS: [(&str, Tab, f32, f32, ThemeMode); 28] = [
             ("01_overview_wide_dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
             ("02_usage_wide_dark.png", Tab::Usage, 1280.0, 740.0, ThemeMode::Dark),
             ("03_junk_wide_dark.png", Tab::Junk, 1280.0, 740.0, ThemeMode::Dark),
@@ -538,6 +540,16 @@ impl DiskApp {
             ("16_performance_wide_light.png", Tab::Performance, 1280.0, 740.0, ThemeMode::Light),
             ("17_growth_wide_light.png", Tab::Growth, 1280.0, 740.0, ThemeMode::Light),
             ("18_settings_wide_light.png", Tab::StorageSettings, 1280.0, 740.0, ThemeMode::Light),
+            ("19_overview_folders_wide.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
+            ("20_overview_folders_medium.png", Tab::Overview, 960.0, 740.0, ThemeMode::Light),
+            ("21_overview_folders_compact.png", Tab::Overview, 420.0, 620.0, ThemeMode::Dark),
+            ("22_usage_compact.png", Tab::Usage, 420.0, 620.0, ThemeMode::Dark),
+            ("23_files_compact.png", Tab::Files, 420.0, 620.0, ThemeMode::Dark),
+            ("24_cleanup_compact.png", Tab::Junk, 420.0, 620.0, ThemeMode::Light),
+            ("25_ram_compact.png", Tab::Ram, 420.0, 620.0, ThemeMode::Dark),
+            ("26_settings_compact.png", Tab::StorageSettings, 420.0, 620.0, ThemeMode::Dark),
+            ("27_performance_compact.png", Tab::Performance, 420.0, 620.0, ThemeMode::Dark),
+            ("28_tools_compact.png", Tab::SystemTools, 420.0, 620.0, ThemeMode::Light),
         ];
         const DEMO_SHOTS: [(&str, Tab, f32, f32, ThemeMode); 5] = [
             ("overview-dark.png", Tab::Overview, 1280.0, 740.0, ThemeMode::Dark),
@@ -1184,48 +1196,46 @@ impl DiskApp {
                 );
                 theme::status_badge(ui, "MIT", theme::text_muted());
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let check_busy = self.update_checking || self.update_downloading;
-                    if theme::toolbar_btn(
-                        ui,
-                        if self.update_checking {
-                            "Checking..."
-                        } else {
-                            "Check for Updates"
-                        },
-                        theme::BtnStyle::Ghost,
-                        !check_busy,
-                    )
-                    .clicked()
-                    {
-                        self.trigger_update_check(ctx);
-                    }
-                    if let Some(ref staged) = self.update_staged.clone() {
-                        if theme::toolbar_btn(ui, "Install & Restart", theme::BtnStyle::Safe, true)
-                            .on_hover_text("Replace current executable and relaunch DiskManagement")
-                            .clicked()
-                        {
-                            match crate::updater::apply_staged_update(staged) {
-                                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                                Err(e) => {
-                                    self.update_error = Some(format!("Could not launch updater: {e}"));
-                                }
-                            }
-                        }
-                    } else if let Some(ref info) = self.update_info.clone()
-                        && info.is_newer
-                        && info.asset_url.is_some()
-                        && theme::toolbar_btn(
-                            ui,
-                            &format!("Download & Update ({})", info.tag),
-                            theme::BtnStyle::Primary,
-                            !self.update_downloading,
-                        )
+                let check_busy = self.update_checking || self.update_downloading;
+                if theme::toolbar_btn(
+                    ui,
+                    if self.update_checking {
+                        "Checking..."
+                    } else {
+                        "Check for Updates"
+                    },
+                    theme::BtnStyle::Ghost,
+                    !check_busy,
+                )
+                .clicked()
+                {
+                    self.trigger_update_check(ctx);
+                }
+                if let Some(ref staged) = self.update_staged.clone() {
+                    if theme::toolbar_btn(ui, "Install & Restart", theme::BtnStyle::Safe, true)
+                        .on_hover_text("Replace current executable and relaunch DiskManagement")
                         .clicked()
                     {
-                        self.trigger_update_download(info.clone(), ctx);
+                        match crate::updater::apply_staged_update(staged) {
+                            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => {
+                                self.update_error = Some(format!("Could not launch updater: {e}"));
+                            }
+                        }
                     }
-                });
+                } else if let Some(ref info) = self.update_info.clone()
+                    && info.is_newer
+                    && info.asset_url.is_some()
+                    && theme::toolbar_btn(
+                        ui,
+                        &format!("Download & Update ({})", info.tag),
+                        theme::BtnStyle::Primary,
+                        !self.update_downloading,
+                    )
+                    .clicked()
+                {
+                    self.trigger_update_download(info.clone(), ctx);
+                }
             });
 
             ui.add_space(6.0);
@@ -1273,9 +1283,6 @@ impl DiskApp {
                     ctx.open_url(egui::OpenUrl::new_tab(crate::updater::GITHUB_REPO_URL));
                 }
 
-                if ui.button("What's New").clicked() {
-                    self.show_changelog = true;
-                }
                 let rel_url = self
                     .update_info
                     .as_ref()
@@ -1298,6 +1305,14 @@ impl DiskApp {
                     ctx.open_url(egui::OpenUrl::new_tab(rel_url));
                 }
             });
+
+            ui.add_space(6.0);
+            if theme::toolbar_btn(ui, "View changelog", theme::BtnStyle::Secondary, true)
+                .clicked()
+            {
+                self.changelog_version = 0;
+                self.show_changelog = true;
+            }
 
             if self.update_downloading {
                 let (done, total) = self.update_progress.unwrap_or((0, 0));
@@ -1366,23 +1381,37 @@ impl DiskApp {
         if self.show_changelog {
             let modal = egui::Modal::new(egui::Id::unique("whats_new")).show(ctx, |ui| {
                 let viewport = ctx.content_rect();
-                ui.set_width((viewport.width() - 40.0).clamp(160.0, 620.0));
-                ui.heading("What's New");
-                ui.weak(format!("Running version {}", crate::updater::CURRENT_VERSION));
+                ui.set_width((viewport.width() - 40.0).clamp(160.0, 490.0));
+                ui.spacing_mut().item_spacing.y = 7.0;
+                ui.heading("Changelog");
+                let mut versions = Vec::new();
+                if let Some(info) = self.update_info.as_ref().filter(|info| info.is_newer) {
+                    versions.push((format!("{} · Available update", info.tag), info.body.as_str()));
+                }
+                versions.extend(bundled_changelog_versions(include_str!("../../CHANGELOG.md")));
+                self.changelog_version = self.changelog_version.min(versions.len().saturating_sub(1));
+                if let Some((selected, _)) = versions.get(self.changelog_version) {
+                    egui::ComboBox::from_id_salt("changelog_version")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            for (index, (version, _)) in versions.iter().enumerate() {
+                                ui.selectable_value(&mut self.changelog_version, index, version);
+                            }
+                        });
+                }
                 ui.separator();
                 egui::ScrollArea::vertical()
-                    .max_height((viewport.height() - 140.0).max(80.0))
+                    .id_salt(("changelog_notes", self.changelog_version))
+                    .max_height((viewport.height() - 200.0).max(64.0))
                     .show(ui, |ui| {
-                        if let Some(info) = self.update_info.as_ref().filter(|info| info.is_newer) {
-                            ui.heading(format!("Available update {}", info.tag));
-                            if info.body.trim().is_empty() {
-                                ui.label("Release notes are unavailable for this update.");
-                            } else {
-                                render_changelog_notes(ui, &info.body);
-                            }
-                            ui.separator();
+                        let notes = versions
+                            .get(self.changelog_version)
+                            .map_or("", |(_, notes)| notes.trim());
+                        if notes.is_empty() {
+                            ui.label("Release notes are unavailable for this version.");
+                        } else {
+                            render_changelog_notes(ui, notes);
                         }
-                        render_changelog_notes(ui, include_str!("../../CHANGELOG.md"));
                     });
                 ui.separator();
                 ui.button("Close").clicked()
@@ -2097,7 +2126,16 @@ impl DiskApp {
                 }
                 match self.active_tab {
                     Tab::Overview => {
-                        egui::ScrollArea::vertical().id_salt("overview_scroll").show(ui, |ui| {
+                        let mut overview_scroll = egui::ScrollArea::vertical().id_salt("overview_scroll");
+                        if let Some(audit) = self.visual_audit.as_ref().filter(|audit| !audit.demo_mode && !audit.done) {
+                            // The audit advances its index while the current screenshot is in flight.
+                            if let Some(offset) = [470.0, 640.0, 1040.0]
+                                .get(audit.step.wrapping_sub(18))
+                            {
+                                overview_scroll = overview_scroll.vertical_scroll_offset(*offset);
+                            }
+                        }
+                        overview_scroll.show(ui, |ui| {
                         let telemetry = self.performance.overview_telemetry();
                         let old_drive = self.selected_drive.clone();
                         let scan_lbl = self.scan_label();
@@ -2260,7 +2298,6 @@ impl DiskApp {
                     }
                     Tab::Apps => {
                         if let Some(ref rep) = self.report {
-                            table_viewport(ui, |ui| {
                             render_apps_view(
                                 ui,
                                 &rep.installed_apps,
@@ -2269,7 +2306,6 @@ impl DiskApp {
                                 &self.action_tx,
                                 &mut started_msg,
                             );
-                            });
                         } else {
                             self.prompt_scan(ui, "Run a scan to list installed applications.");
                         }
@@ -2278,7 +2314,6 @@ impl DiskApp {
                         if !minimized && self.ram_state.auto_refresh {
                             ctx.request_repaint_after(std::time::Duration::from_secs(2));
                         }
-                        table_viewport(ui, |ui| {
                         render_ram_view(
                             ui,
                             &self.ram_snapshot,
@@ -2287,7 +2322,6 @@ impl DiskApp {
                             &self.action_tx,
                             &mut started_msg,
                         );
-                        });
                     }
                     Tab::Performance => {
                         if self.performance.render(ui) { self.active_tab = Tab::Ram; }
@@ -2296,7 +2330,6 @@ impl DiskApp {
                         if !minimized && self.net_state.auto_refresh {
                             ctx.request_repaint_after(std::time::Duration::from_secs(4));
                         }
-                        table_viewport(ui, |ui| {
                         render_network_view(
                             ui,
                             &self.net_snapshot,
@@ -2305,10 +2338,8 @@ impl DiskApp {
                             &self.action_tx,
                             &mut started_msg,
                         );
-                        });
                     }
                     Tab::Duplicates => {
-                        table_viewport(ui, |ui| {
                         render_duplicates_view(
                             ui,
                             &self.selected_drive,
@@ -2318,10 +2349,8 @@ impl DiskApp {
                             &self.action_tx,
                             &mut started_msg,
                         );
-                        });
                     }
                     Tab::Startup => {
-                        table_viewport(ui, |ui| {
                         render_startup_view(
                             ui,
                             &self.startup_apps,
@@ -2330,10 +2359,8 @@ impl DiskApp {
                             &self.action_tx,
                             &mut started_msg,
                         );
-                        });
                     }
                     Tab::Services => {
-                        table_viewport(ui, |ui| {
                         render_services_view(
                             ui,
                             &self.background_items,
@@ -2342,7 +2369,6 @@ impl DiskApp {
                             &self.action_tx,
                             &mut started_msg,
                         );
-                        });
                     }
                     Tab::SystemTools => {
                         self.system_tools.render(ui);
@@ -2374,6 +2400,78 @@ mod layout_tests {
     use super::*;
 
     #[test]
+    fn table_cell_keeps_tall_action_visible_and_clips_adjacent_columns() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            theme::table_cell(ui, 120.0, 16.0, true, |ui| {
+                let button = theme::row_btn(ui, "Open", theme::BtnStyle::Secondary, true);
+                assert!(ui.clip_rect().contains_rect(button.rect));
+                assert_eq!(ui.clip_rect().width(), 120.0);
+            });
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn changelog_button_opens_and_version_click_changes_notes() {
+        fn text_position(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.text().contains(text) => {
+                    Some(shape.pos + shape.galley.size() / 2.0)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_position(s, text)),
+                _ => None,
+            }
+        }
+
+        let mut app = DiskApp::default();
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 480.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_about_and_updates(ui, &ctx),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let find = |output: &egui::FullOutput, text| {
+            output.shapes.iter().find_map(|s| text_position(&s.shape, text))
+        };
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let open = find(&frame(vec![]), "View changelog").unwrap();
+        frame(vec![egui::Event::PointerMoved(open), click(open, true)]);
+        frame(vec![click(open, false)]);
+        let dialog = frame(vec![]);
+        let picker = find(&dialog, "This build · Unreleased").unwrap();
+        frame(vec![egui::Event::PointerMoved(picker), click(picker, true)]);
+        frame(vec![click(picker, false)]);
+        let popup = frame(vec![]);
+        let older = find(&popup, "0.2.0 - 2026").unwrap_or_else(|| {
+            let texts: Vec<_> = popup.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect();
+            panic!("Version menu did not render at {picker:?}: {texts:?}")
+        });
+        frame(vec![egui::Event::PointerMoved(older), click(older, true)]);
+        let selected = frame(vec![click(older, false)]);
+        assert!(find(&selected, "In-App GitHub Updater").is_some());
+        assert!(find(&selected, "tray monitor retries").is_none());
+    }
+
+    #[test]
     fn cancelled_scan_keeps_its_last_percent_and_completed_scan_reaches_100() {
         let mut app = DiskApp::default();
         app.handle_message(ScanMessage::Progress {
@@ -2401,13 +2499,21 @@ mod layout_tests {
         let mut app = DiskApp::default();
         app.update_checked_startup = true;
         for native_scale in [1.0, 1.5] {
-            for physical_width in [640.0, 840.0, 1280.0] {
+            for physical_width in [630.0, 840.0, 1280.0, 1536.0] {
                 let ctx = egui::Context::default();
                 for tab in [
                     Tab::Overview,
                     Tab::Usage,
                     Tab::SpaceGoal,
                     Tab::Growth,
+                    Tab::Junk,
+                    Tab::Files,
+                    Tab::Duplicates,
+                    Tab::Apps,
+                    Tab::Ram,
+                    Tab::Net,
+                    Tab::Startup,
+                    Tab::Services,
                     Tab::Performance,
                     Tab::SystemTools,
                     Tab::StorageSettings,
@@ -2438,18 +2544,23 @@ mod layout_tests {
     }
 }
 
+fn bundled_changelog_versions(notes: &str) -> impl Iterator<Item = (String, &str)> {
+    notes.split("\n## ").skip(1).filter_map(|section| {
+        let (title, body) = section.split_once('\n')?;
+        let label = if title.trim() == "[Unreleased]" {
+            "This build · Unreleased".to_owned()
+        } else {
+            title.trim().replace(['[', ']'], "")
+        };
+        Some((label, body))
+    })
+}
+
 fn render_changelog_notes(ui: &mut egui::Ui, notes: &str) {
     for line in notes.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        if let Some(section) = line.strip_prefix("## ") {
-            ui.add_space(8.0);
-            ui.heading(if section == "[Unreleased]" {
-                "Included in this build · pending release".to_owned()
-            } else {
-                section.replace(['[', ']'], "")
-            });
-        } else if let Some(heading) = line.strip_prefix("### ") {
+        if let Some(heading) = line.strip_prefix("### ").or_else(|| line.strip_prefix("## ")) {
             ui.add_space(4.0);
-            ui.strong(heading);
+            ui.label(RichText::new(heading).small().strong().weak());
         } else if let Some(item) = line.strip_prefix("- ") {
             ui.label(format!("• {}", item.replace("**", "").replace('`', "")));
         } else if !line.starts_with("# ") && !line.starts_with("For maintainers:") {
@@ -2463,10 +2574,11 @@ fn table_viewport(ui: &mut egui::Ui, render: impl FnOnce(&mut egui::Ui)) {
     if ui.available_width() >= TABLE_WIDTH {
         render(ui);
     } else {
+        ui.weak("Scroll sideways for more columns and actions.");
         egui::ScrollArea::horizontal()
             .id_salt("legacy_table")
             .show(ui, |ui| {
-                ui.set_min_width(TABLE_WIDTH);
+                ui.set_width(TABLE_WIDTH);
                 render(ui);
             });
     }

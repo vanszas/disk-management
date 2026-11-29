@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, Style, Vec2, Visuals};
+use egui::{Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Style, Vec2, Visuals};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
@@ -1440,7 +1440,14 @@ pub fn table_cell(
         ui.set_min_width(width);
         ui.set_max_width(width);
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        let viewport = ui.clip_rect();
+        let cell = ui.max_rect();
+        // Keep adjacent columns separate while allowing taller controls to
+        // contribute to the row's natural height.
+        ui.set_clip_rect(Rect::from_min_max(
+            Pos2::new(cell.left(), viewport.top()),
+            Pos2::new(cell.right(), viewport.bottom()),
+        ).intersect(viewport));
         add_contents(ui);
     });
 }

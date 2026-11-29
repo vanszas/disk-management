@@ -72,18 +72,16 @@ pub fn render_junk_view(
                 .color(text_dim()),
         );
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if toolbar_btn(
-                ui,
-                &format!("Review cleanup ({selected_count})"),
-                BtnStyle::Primary,
-                selected_count > 0 && !action_busy,
-            )
-            .clicked()
-            {
-                state.confirm_clean = true;
-            }
-        });
+        if toolbar_btn(
+            ui,
+            &format!("Review cleanup ({selected_count})"),
+            BtnStyle::Primary,
+            selected_count > 0 && !action_busy,
+        )
+        .clicked()
+        {
+            state.confirm_clean = true;
+        }
     });
 
     if state.confirm_clean {

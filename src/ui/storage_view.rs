@@ -1,5 +1,6 @@
 use crate::actions::{open_in_explorer, spawn_junk_cleanup};
 use crate::models::{DriveInfo, DuplicateGroup, ScanMessage, ScanReport, format_bytes};
+use crate::scanner::junk::{self, CleanupSize};
 use crate::storage::{self, ActionRecord, Preferences};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,6 +65,9 @@ pub struct StorageView {
     watch_path: String,
     watch_gib: u64,
     watchdog_allowlist_input: String,
+    cleanup_sizes: HashMap<String, CleanupSize>,
+    cleanup_size_rx: Option<Receiver<(String, CleanupSize)>>,
+    cleanup_sizes_checked: Option<chrono::DateTime<chrono::Local>>,
     explorer_menu_cached: Option<bool>,
     preferences: Preferences,
     flash: Option<String>,
@@ -96,6 +100,9 @@ impl Default for StorageView {
             watch_path: String::new(),
             watch_gib: 10,
             watchdog_allowlist_input: String::new(),
+            cleanup_sizes: HashMap::new(),
+            cleanup_size_rx: None,
+            cleanup_sizes_checked: None,
             explorer_menu_cached: None,
             flash: None,
             current_drive: String::new(),
@@ -129,6 +136,7 @@ impl StorageView {
             Ok(()) => {
                 self.preferences = preferences;
                 self.flash = None;
+                crate::tray::reload();
             }
             Err(err) => {
                 self.flash = Some(format!("Could not save settings: {err}"));
@@ -830,27 +838,24 @@ impl StorageView {
         ui.weak("Registers HKCU shell verbs only — no administrator elevation required.");
 
         ui.separator();
-        ui.heading("Auto-Clean Watchdog & Bloat Spikes");
+        ui.heading("Daily cleanup");
         let old_auto = self.preferences.auto_clean.clone();
         let mut auto = old_auto.clone();
-        ui.checkbox(
-            &mut auto.enabled,
-            "Enable opt-in daily Auto-Clean Watchdog (safe caches only)",
-        );
-        ui.weak("Cleans stale allowlisted caches once every 24h. Never touches Dev Bloat (node_modules, target, .venv), AI models, OS, or user folders.");
+        ui.checkbox(&mut auto.enabled, "Enable daily cleanup");
+        ui.colored_label(super::theme::status_warn(), "Permanently deletes eligible files from checked locations.");
+        if auto.enabled {
+            ui.checkbox(&mut auto.permanent_cleanup_confirmed, "I understand these files cannot be restored from the Recycle Bin");
+        } else {
+            auto.permanent_cleanup_confirmed = false;
+        }
+        ui.weak("Runs at the selected local time while the tray monitor is running. If the PC is asleep, it runs after wake when the monitor resumes.");
+        if !self.preferences.monitor.enabled {
+            ui.weak("Turn on Enable tray monitor above to run daily cleanup.");
+        }
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut auto.bloat_spike_gib)
-                    .range(1..=1024)
-                    .prefix("Bloat spike min ")
-                    .suffix(" GiB"),
-            );
-            ui.add(
-                egui::DragValue::new(&mut auto.bloat_spike_pct)
-                    .range(5..=255)
-                    .prefix("Min jump ")
-                    .suffix("%"),
-            );
+            ui.label("Run at");
+            ui.add(egui::DragValue::new(&mut auto.hour).range(0..=23).suffix(" h"));
+            ui.add(egui::DragValue::new(&mut auto.minute).range(0..=59).suffix(" min"));
             ui.add(
                 egui::DragValue::new(&mut auto.max_cache_age_days)
                     .range(1..=365)
@@ -858,51 +863,79 @@ impl StorageView {
                     .suffix(" days"),
             );
         });
-        if auto.last_run_epoch > 0
-            && let Some(at) = chrono::DateTime::from_timestamp(auto.last_run_epoch, 0)
-        {
-            let local_at = at.with_timezone(&chrono::Local);
-            ui.weak(format!("Last watchdog run: {}", local_at.format("%Y-%m-%d %H:%M")));
-        }
-        if old_auto != auto {
-            self.update_preferences(|p| p.auto_clean = auto.clone());
-            crate::tray::reload();
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.text_edit_singleline(&mut self.watchdog_allowlist_input)
-                .on_hover_text("Optional custom allowlist folder (leave empty for automatic safe caches)");
-            if ui.button("Add watchdog cache folder").clicked() {
-                match checked_folder(&self.watchdog_allowlist_input) {
-                    Some(path) if crate::actions::is_watchdog_eligible_dir(&path) => {
-                        self.update_preferences(|settings| {
-                            if !settings.auto_clean.target_allowlist.contains(&path) {
-                                settings.auto_clean.target_allowlist.push(path.clone());
-                            }
-                        });
-                        self.watchdog_allowlist_input.clear();
-                        crate::tray::reload();
-                    }
-                    Some(_) => {
-                        self.flash = Some(
-                            "Folder is not an eligible safe cache (Dev Bloat, AI models, OS, and user folders are blocked)."
-                                .into(),
-                        );
-                    }
-                    None => self.flash = Some("Enter an existing absolute local folder".into()),
+        let targets = junk::daily_cleanup_targets();
+        self.render_cleanup_sizes(ui, &targets, &auto.target_allowlist);
+        for (name, path) in targets {
+            let same_path = |item: &PathBuf| storage::normalized(item) == storage::normalized(&path);
+            let mut selected = auto.target_allowlist.iter().any(same_path);
+            let changed = ui.horizontal_wrapped(|ui| {
+                let response = ui.checkbox(&mut selected, name).on_hover_text(path.display().to_string());
+                ui.strong(cleanup_size_label(self.cleanup_sizes.get(&storage::normalized(&path)).copied()));
+                response.changed()
+            }).inner;
+            if changed {
+                if selected {
+                    auto.target_allowlist.push(path);
+                } else {
+                    auto.target_allowlist.retain(|item| !same_path(item));
                 }
             }
-        });
-        for path in self.preferences.auto_clean.target_allowlist.clone() {
+        }
+        if auto.target_allowlist.is_empty() {
+            ui.weak("Check at least one location to schedule cleanup.");
+        }
+        let last_run = crate::tray::last_cleanup_epoch().unwrap_or(auto.last_run_epoch);
+        if last_run > 0
+            && let Some(at) = chrono::DateTime::from_timestamp(last_run, 0)
+        {
+            let local_at = at.with_timezone(&chrono::Local);
+            ui.weak(format!("Last run {}", local_at.format("%Y-%m-%d %H:%M")));
+        }
+        ui.collapsing("Bloat spike thresholds", |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(path.display().to_string());
-                if ui.small_button("Remove").clicked() {
-                    self.update_preferences(|settings| {
-                        settings.auto_clean.target_allowlist.retain(|item| item != &path);
-                    });
-                    crate::tray::reload();
+                ui.add(egui::DragValue::new(&mut auto.bloat_spike_gib).range(1..=1024).suffix(" GiB minimum"));
+                ui.add(egui::DragValue::new(&mut auto.bloat_spike_pct).range(5..=255).suffix("% minimum growth"));
+            });
+        });
+        if old_auto != auto {
+            self.update_preferences(|p| p.auto_clean = auto.clone());
+        }
+        ui.collapsing("Manage selected paths", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.text_edit_singleline(&mut self.watchdog_allowlist_input)
+                    .on_hover_text("Optional custom safe cache folder");
+                if ui.button("Add cache folder").clicked() {
+                    match checked_folder(&self.watchdog_allowlist_input) {
+                        Some(path) if crate::actions::is_watchdog_eligible_dir(&path) => {
+                            self.update_preferences(|settings| {
+                                if !settings.auto_clean.target_allowlist.contains(&path) {
+                                    settings.auto_clean.target_allowlist.push(path.clone());
+                                }
+                            });
+                            self.watchdog_allowlist_input.clear();
+                        }
+                        Some(_) => {
+                            self.flash = Some(
+                                "Folder is not an eligible safe cache (Dev Bloat, AI models, OS, and user folders are blocked)."
+                                    .into(),
+                            );
+                        }
+                        None => self.flash = Some("Enter an existing absolute local folder".into()),
+                    }
                 }
             });
-        }
+            for path in self.preferences.auto_clean.target_allowlist.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(path.display().to_string());
+                    ui.strong(cleanup_size_label(self.cleanup_sizes.get(&storage::normalized(&path)).copied()));
+                    if ui.small_button("Remove").clicked() {
+                        self.update_preferences(|settings| {
+                            settings.auto_clean.target_allowlist.retain(|item| item != &path);
+                        });
+                    }
+                });
+            }
+        });
 
         ui.separator();
         let mut threshold = self.preferences.low_gib;
@@ -916,7 +949,6 @@ impl StorageView {
             .changed()
         {
             self.update_preferences(|settings| settings.low_gib = threshold);
-            crate::tray::reload();
         }
         ui.horizontal_wrapped(|ui| {
             ui.text_edit_singleline(&mut self.protected_path);
@@ -980,6 +1012,69 @@ impl StorageView {
         }
     }
 
+    fn render_cleanup_sizes(
+        &mut self,
+        ui: &mut egui::Ui,
+        targets: &[(&str, PathBuf)],
+        selected: &[PathBuf],
+    ) {
+        if let Some(rx) = &self.cleanup_size_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok((path, size)) => { self.cleanup_sizes.insert(path, size); }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.cleanup_size_rx = None;
+                        self.cleanup_sizes_checked = Some(chrono::Local::now());
+                        break;
+                    }
+                }
+            }
+        }
+        let refreshing = self.cleanup_size_rx.is_some();
+        let refresh = ui.horizontal_wrapped(|ui| {
+            ui.strong("Current size");
+            let refresh = ui.add_enabled(!refreshing, egui::Button::new("Refresh sizes")).clicked();
+            if refreshing {
+                ui.spinner();
+            } else if let Some(checked) = self.cleanup_sizes_checked {
+                ui.weak(format!("Checked {}", checked.format("%H:%M")));
+            }
+            refresh
+        }).inner;
+        let mut seen = HashSet::new();
+        let paths: Vec<_> = targets.iter().map(|(_, path)| path).chain(selected)
+            .filter_map(|path| {
+                let key = storage::normalized(path);
+                (seen.insert(key.clone()) && (refresh || !self.cleanup_sizes.contains_key(&key)))
+                    .then(|| (key, path.clone()))
+            })
+            .collect();
+        if !refreshing && !paths.is_empty() {
+            if refresh {
+                self.cleanup_sizes.clear();
+            }
+            let (tx, rx) = mpsc::channel();
+            self.cleanup_size_rx = Some(rx);
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                for (key, path) in paths {
+                    if tx.send((key, junk::measure_cleanup_location(&path))).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+                drop(tx);
+                ctx.request_repaint();
+            });
+        }
+        if !selected.is_empty() {
+            let total = selected_cleanup_size(selected, &self.cleanup_sizes);
+            ui.strong(format!("Checked locations · {}", cleanup_size_label(total)));
+        }
+        ui.weak("Logical file sizes. Daily cleanup only removes eligible old files.");
+    }
+
     fn render_review(
         &mut self,
         ui: &egui::Ui,
@@ -1028,6 +1123,51 @@ impl StorageView {
     }
 }
 
+fn cleanup_size_label(size: Option<CleanupSize>) -> String {
+    match size {
+        Some(CleanupSize::Measured { bytes, partial: false }) => format_bytes(bytes),
+        Some(CleanupSize::Measured { bytes: 0, partial: true } | CleanupSize::Unavailable) => {
+            "Size unavailable".into()
+        }
+        Some(CleanupSize::Measured { bytes, partial: true }) => format!("≥ {} · partial", format_bytes(bytes)),
+        Some(CleanupSize::Missing) => "Not present".into(),
+        None => "Measuring…".into(),
+    }
+}
+
+fn selected_cleanup_size(
+    selected: &[PathBuf],
+    sizes: &HashMap<String, CleanupSize>,
+) -> Option<CleanupSize> {
+    let selected_keys: HashSet<_> = selected.iter().map(|path| storage::normalized(path)).collect();
+    let mut counted = HashSet::new();
+    let mut bytes = 0u64;
+    let mut partial = false;
+    let mut measuring = false;
+    for path in selected {
+        let key = storage::normalized(path);
+        if path.ancestors().skip(1).any(|parent| selected_keys.contains(&storage::normalized(parent)))
+            || !counted.insert(key.clone())
+        {
+            continue;
+        }
+        match sizes.get(&key) {
+            Some(CleanupSize::Measured { bytes: size, partial: incomplete }) => {
+                bytes = bytes.saturating_add(*size);
+                partial |= incomplete;
+            }
+            Some(CleanupSize::Missing) => {}
+            Some(CleanupSize::Unavailable) => partial = true,
+            None => measuring = true,
+        }
+    }
+    if bytes == 0 && measuring {
+        None
+    } else {
+        Some(CleanupSize::Measured { bytes, partial: partial || measuring })
+    }
+}
+
 fn checked_folder(input: &str) -> Option<PathBuf> {
     let path = Path::new(input.trim());
     if !path.is_absolute() {
@@ -1035,6 +1175,28 @@ fn checked_folder(input: &str) -> Option<PathBuf> {
     }
     let path = path.canonicalize().ok()?;
     (path.is_dir() && storage::drive_letter(&path).is_some()).then_some(path)
+}
+
+#[cfg(test)]
+mod cleanup_size_tests {
+    use super::*;
+
+    #[test]
+    fn selected_sizes_count_nested_paths_once_and_report_missing_data() {
+        let cache = PathBuf::from(r"C:\Temp");
+        let nested = cache.join("Nested");
+        let other = PathBuf::from(r"C:\Shaders");
+        let mut sizes = HashMap::from([
+            (storage::normalized(&cache), CleanupSize::Measured { bytes: 200, partial: false }),
+            (storage::normalized(&nested), CleanupSize::Measured { bytes: 100, partial: false }),
+        ]);
+        let selected = [cache, nested, other.clone()];
+        assert_eq!(selected_cleanup_size(&selected, &sizes),
+            Some(CleanupSize::Measured { bytes: 200, partial: true }));
+        sizes.insert(storage::normalized(&other), CleanupSize::Missing);
+        assert_eq!(selected_cleanup_size(&selected, &sizes),
+            Some(CleanupSize::Measured { bytes: 200, partial: false }));
+    }
 }
 
 fn is_text(path: &Path) -> bool {

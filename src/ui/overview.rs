@@ -916,8 +916,13 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                     );
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                focus_bar_toggle(ui);
+        });
+        ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(state.folder_input)
+                        .hint_text(r"Paste a folder path")
+                        .desired_width(ui.available_width().min(240.0)),
+                );
                 if toolbar_btn(
                     ui,
                     "Scan Folder",
@@ -928,12 +933,7 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 {
                     out.on_submit_folder_input = true;
                 }
-                ui.add(
-                    egui::TextEdit::singleline(state.folder_input)
-                        .hint_text(r"Paste folder path, e.g. C:\Users\Name\Downloads")
-                        .desired_width((ui.available_width() - 220.0).clamp(110.0, 240.0)),
-                );
-            });
+                focus_bar_toggle(ui);
         });
 
         let Some(report) = state.report else {
@@ -1017,7 +1017,9 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                 )
             };
 
-        if ui.available_width() < 680.0 {
+        let has_deltas = !state.folder_deltas.is_empty() && state.drill_stack.is_empty();
+        let minimum_table_width = if has_deltas { 780.0 } else { 690.0 };
+        if ui.available_width() < minimum_table_width {
             let mut drill_target = None;
             for folder in active_folders {
                 ui.push_id(&folder.path, |ui| {
@@ -1098,7 +1100,6 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
 
         let tbl_w = (ui.available_width() - 8.0).max(320.0);
         let tbl_sp = ui.spacing().item_spacing.x;
-        let has_deltas = !state.folder_deltas.is_empty() && state.drill_stack.is_empty();
         let delta_w = if has_deltas { 86.0 } else { 0.0 };
         let fixed_pad = 20.0 + tbl_sp * if has_deltas { 5.0 } else { 4.0 };
         let files_w = 72.0;
@@ -1252,22 +1253,17 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
 
         let mut next_hover: Option<(String, String, String)> = None;
 
-        ScrollArea::vertical()
-            .id_salt("overview_folders_scroll")
-            .auto_shrink([false, false])
-            .show_rows(ui, 38.0, active_folders.len(), |ui, range| {
+        let mut render_rows = |ui: &mut egui::Ui, range: std::ops::Range<usize>| {
                 if scroll_to_focused
-                    && let Some(f_idx) = focused_row
-                    && !range.contains(&f_idx)
+                    && let Some(index) = focused_row
+                    && !range.contains(&index)
                 {
-                    let target_rect = egui::Rect::from_min_size(
-                        egui::Pos2::new(
-                            ui.min_rect().left(),
-                            ui.min_rect().top() + f_idx as f32 * 38.0,
-                        ),
+                    let offset = index as f32 * (38.0 + ui.spacing().item_spacing.y);
+                    let rect = egui::Rect::from_min_size(
+                        ui.min_rect().left_top() + Vec2::new(0.0, offset),
                         Vec2::new(10.0, 38.0),
                     );
-                    ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
                 }
                 let max_chars = ((name_w / 7.2) as usize).max(14);
                 for idx in range {
@@ -1471,7 +1467,16 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
                     }
                     ui.add_space(2.0);
                 }
-            });
+        };
+        if active_folders.len() > 100 {
+            ScrollArea::vertical()
+                .id_salt("overview_folders_scroll")
+                .min_scrolled_height(320.0)
+                .max_height(420.0)
+                .show_rows(ui, 38.0, active_folders.len(), render_rows);
+        } else {
+            render_rows(ui, 0..active_folders.len());
+        }
         ui.ctx().data_mut(|d| {
             d.insert_temp(hover_id, next_hover);
             d.insert_temp(focus_state_id, (current_scope, focused_row));

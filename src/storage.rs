@@ -33,20 +33,41 @@ pub struct Watch {
 #[serde(default)]
 pub struct AutoCleanConfig {
     pub enabled: bool,
+    pub permanent_cleanup_confirmed: bool,
     pub bloat_spike_gib: u64,
     pub bloat_spike_pct: u8,
     pub max_cache_age_days: u32,
+    pub hour: u8,
+    pub minute: u8,
     pub target_allowlist: Vec<PathBuf>,
     pub last_run_epoch: i64,
+}
+
+impl AutoCleanConfig {
+    pub fn due(&self, now: DateTime<Local>, last_day: Option<chrono::NaiveDate>) -> bool {
+        use chrono::Timelike;
+        let legacy_day = DateTime::from_timestamp(self.last_run_epoch, 0)
+            .filter(|_| self.last_run_epoch > 0)
+            .map(|at| at.with_timezone(&Local).date_naive());
+        self.enabled
+            && self.permanent_cleanup_confirmed
+            && !self.target_allowlist.is_empty()
+            && last_day.is_none_or(|day| day < now.date_naive())
+            && legacy_day.is_none_or(|day| day < now.date_naive())
+            && (now.hour(), now.minute()) >= (u32::from(self.hour), u32::from(self.minute))
+    }
 }
 
 impl Default for AutoCleanConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            permanent_cleanup_confirmed: false,
             bloat_spike_gib: 5,
             bloat_spike_pct: 25,
             max_cache_age_days: 14,
+            hour: 18,
+            minute: 0,
             target_allowlist: Vec::new(),
             last_run_epoch: 0,
         }
@@ -93,6 +114,19 @@ fn prefs() -> &'static RwLock<Preferences> {
 
 pub fn preferences() -> Preferences {
     prefs().read().unwrap().clone()
+}
+
+pub fn reload_preferences() -> io::Result<Preferences> {
+    let value: Preferences = serde_json::from_slice(&fs::read(data_dir().join("storage-preferences.json"))?)?;
+    *prefs().write().unwrap() = value.clone();
+    Ok(value)
+}
+
+pub fn daily_target_selected(path: &Path) -> bool {
+    let settings = prefs().read().unwrap();
+    settings.monitor.enabled && settings.auto_clean.enabled
+        && settings.auto_clean.permanent_cleanup_confirmed
+        && settings.auto_clean.target_allowlist.iter().any(|target| target == path)
 }
 
 pub fn save_preferences(value: Preferences) -> io::Result<()> {
@@ -193,7 +227,7 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
-fn local_volume(path: &Path) -> bool {
+pub(crate) fn local_volume(path: &Path) -> bool {
     drive_letter(path).is_some_and(|letter| {
         let root = PathBuf::from(format!("{letter}:\\"));
         matches!(unsafe { GetDriveTypeW(wide(&root).as_ptr()) }, 2 | 3)
@@ -698,5 +732,23 @@ mod tests {
         assert!(parsed.auto_clean.target_allowlist.is_empty());
         assert_eq!(parsed.auto_clean.last_run_epoch, 0);
         assert!(parsed.monitor.bloat_alert);
+    }
+
+    #[test]
+    fn daily_cleanup_requires_selected_targets_and_runs_once_after_local_schedule() {
+        use chrono::TimeZone;
+        let mut cfg = AutoCleanConfig {
+            enabled: true,
+            permanent_cleanup_confirmed: true,
+            ..Default::default()
+        };
+        let now = Local.with_ymd_and_hms(2026, 11, 29, 19, 0, 0).single().unwrap();
+        assert!(!cfg.due(now, None));
+        cfg.target_allowlist.push(PathBuf::from(r"C:\Users\Example\AppData\Local\Temp"));
+        assert!(!cfg.due(now - chrono::Duration::hours(2), None));
+        assert!(cfg.due(now, now.date_naive().pred_opt()));
+        assert!(!cfg.due(now, Some(now.date_naive())));
+        cfg.permanent_cleanup_confirmed = false;
+        assert!(!cfg.due(now, None));
     }
 }

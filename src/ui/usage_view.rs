@@ -24,6 +24,7 @@ pub enum UsageAction {
 enum RowAction {
     None,
     Drill,
+    Recycle,
     Scan,
 }
 
@@ -53,6 +54,7 @@ pub struct UsageView {
     demo_hover_row: Option<usize>,
     focused_row: Option<usize>,
     pending_recycle: Option<(PathBuf, bool)>,
+    recycle_acknowledged: bool,
     recycle_pending: Option<(PathBuf, Receiver<crate::models::ScanMessage>)>,
     recycle_status: Option<(String, bool)>,
 }
@@ -66,6 +68,21 @@ struct Usage {
 }
 
 impl UsageView {
+    fn request_recycle(&mut self, path: &Path, folder: bool) {
+        if self.pending_recycle.is_some() || self.recycle_pending.is_some() {
+            return;
+        }
+        let safety = crate::safety::classify_path_safety(path);
+        if let Some(reason) = safety.protected_reason() {
+            self.recycle_status = Some((format!("Protected: {reason}"), false));
+        } else if crate::storage::user_protected(path, folder) {
+            self.recycle_status = Some(("This folder contains a protected path.".into(), false));
+        } else {
+            self.recycle_acknowledged = false;
+            self.pending_recycle = Some((path.to_owned(), folder));
+        }
+    }
+
     pub fn invalidate(&mut self) {
         self.scope = None;
     }
@@ -453,52 +470,38 @@ impl UsageView {
             ui.add_space(6.0);
         }
 
-        // Inline Recycle confirmation & feedback bar
-        if let Some((ref target_path, is_folder)) = self.pending_recycle.clone() {
-            let item_name = target_path
-                .strip_prefix(&self.folder)
-                .unwrap_or(target_path)
-                .display()
-                .to_string();
-            egui::Frame::new()
-                .fill(super::theme::bg_elevated())
-                .stroke(egui::Stroke::new(1.0, super::theme::status_crit()))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("Move \"{item_name}\" to Recycle Bin?"))
-                                .strong()
-                                .color(super::theme::text_primary()),
-                        );
-                        if super::theme::row_btn(
-                            ui,
-                            "Confirm removal",
-                            super::theme::BtnStyle::Danger,
-                            enabled && self.recycle_pending.is_none(),
-                        )
-                        .clicked()
-                        {
-                            let (tx, rx) = mpsc::channel();
-                            self.recycle_pending = Some((target_path.clone(), rx));
-                            self.recycle_status = None;
-                            self.pending_recycle = None;
-                            crate::actions::spawn_recycle_path(
-                                target_path.clone(),
-                                is_folder,
-                                tx,
-                                ui.ctx().clone(),
-                            );
-                        }
-                        if super::theme::row_btn(ui, "Cancel", super::theme::BtnStyle::Ghost, true)
-                            .clicked()
-                        {
-                            self.pending_recycle = None;
-                        }
-                    });
-                });
-            ui.add_space(6.0);
+        if let Some((target_path, is_folder)) = self.pending_recycle.clone() {
+            let dialog = egui::Modal::new(egui::Id::unique("disk_usage_recycle")).show(ui.ctx(), |ui| {
+                ui.set_width((ui.ctx().content_rect().width() - 40.0).clamp(180.0, 480.0));
+                ui.heading(if is_folder { "Move folder to Recycle Bin?" } else { "Move file to Recycle Bin?" });
+                ui.label(target_path.display().to_string());
+                if is_folder {
+                    ui.colored_label(super::theme::status_warn(), "This moves the entire folder and everything inside it, including items outside the current filter. Apps using this folder may stop working.");
+                    ui.checkbox(&mut self.recycle_acknowledged, "I understand this removes all folder contents");
+                }
+                ui.weak("You can restore this item from the Recycle Bin. Moving it there may not free disk space immediately.");
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let cancel = ui.button("Cancel").clicked();
+                    let confirm = super::theme::row_btn(
+                        ui,
+                        "Move to Recycle Bin",
+                        super::theme::BtnStyle::Danger,
+                        enabled && self.recycle_pending.is_none() && (!is_folder || self.recycle_acknowledged),
+                    ).clicked();
+                    (cancel, confirm)
+                }).inner
+            });
+            let (cancel, confirm) = dialog.inner;
+            if cancel || dialog.should_close() || confirm {
+                self.pending_recycle = None;
+            }
+            if confirm {
+                let (tx, rx) = mpsc::channel();
+                self.recycle_pending = Some((target_path.clone(), rx));
+                self.recycle_status = None;
+                crate::actions::spawn_recycle_path(target_path, is_folder, tx, ui.ctx().clone());
+            }
         } else if let Some((ref path, _)) = self.recycle_pending {
             ui.label(
                 egui::RichText::new(format!("Moving {} to Recycle Bin...", path.display()))
@@ -533,6 +536,7 @@ impl UsageView {
             && !delete_prompt_active;
         let mut key_nav_used = false;
         let mut scroll_to_focused = false;
+        let mut recycle_request = None;
         if allow_keys {
             let (down, up, enter, back, del) = ui.input(|i| {
                 (
@@ -567,12 +571,7 @@ impl UsageView {
                 && let Some(idx) = self.focused_row
                 && let Some((path, _, is_folder)) = usage.rows.get(idx)
             {
-                match crate::safety::classify_path_safety(path).protected_reason() {
-                    None => self.pending_recycle = Some((path.clone(), *is_folder)),
-                    Some(reason) => {
-                        self.recycle_status = Some((format!("Protected: {reason}"), false));
-                    }
-                }
+                recycle_request = Some((path.clone(), *is_folder));
             }
         }
         let pointer_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.1);
@@ -587,7 +586,7 @@ impl UsageView {
                         if usage.rows.is_empty() {
                             ui.weak("No matching files in this saved scan.");
                         }
-                        let row_w = (ui.available_width() - 28.0).max(260.0);
+                        let row_w = (ui.available_width() - 28.0).max(1.0);
                         let spacing = ui.spacing().item_spacing.x;
                         let wide_row = row_w >= 580.0;
                         let size_w = 128.0;
@@ -638,7 +637,7 @@ impl UsageView {
                                                                 next_folder = Some(path.clone());
                                                             }
                                                         } else {
-                                                            clip(ui, &relative, active_focus);
+                                                clip(ui, &relative, active_focus);
                                                         }
                                                         if focus_on && t > 0.05 {
                                                             let line_start = ui.cursor().min.x + 8.0;
@@ -695,6 +694,7 @@ impl UsageView {
                                                             RowAction::Scan => {
                                                                 action = UsageAction::ScanFolder(path.clone());
                                                             }
+                                                            RowAction::Recycle => recycle_request = Some((path.clone(), *folder)),
                                                             RowAction::None => {}
                                                         }
                                                     },
@@ -718,6 +718,7 @@ impl UsageView {
                                                         RowAction::Scan => {
                                                             action = UsageAction::ScanFolder(path.clone());
                                                         }
+                                                        RowAction::Recycle => recycle_request = Some((path.clone(), *folder)),
                                                         RowAction::None => {}
                                                     }
                                                 });
@@ -726,6 +727,19 @@ impl UsageView {
                                         }
                                     },
                                 );
+                                let right_click = !delete_prompt_active
+                                    && ui.rect_contains_pointer(row_resp.rect)
+                                    && ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Secondary));
+                                let menu = egui::Popup::context_menu(&row_resp)
+                                    .open_memory(right_click.then_some(egui::SetOpenCommand::Bool(true)))
+                                    .show(|ui| usage_row_menu(ui, path, *folder, enabled));
+                                if let Some(menu) = menu {
+                                    match menu.inner {
+                                        RowAction::Scan => action = UsageAction::ScanFolder(path.clone()),
+                                        RowAction::Recycle => recycle_request = Some((path.clone(), *folder)),
+                                        _ => {}
+                                    }
+                                }
                                 if row_hovered {
                                     if !key_nav_used && (pointer_moved || self.focused_row.is_none()) {
                                         self.focused_row = Some(row_idx);
@@ -760,6 +774,7 @@ impl UsageView {
                 match tm.action {
                     treemap::TreemapAction::Drill(path) => next_folder = Some(path),
                     treemap::TreemapAction::Scan(path) => action = UsageAction::ScanFolder(path),
+                    treemap::TreemapAction::Recycle(path) => recycle_request = Some((path, true)),
                     treemap::TreemapAction::None => {}
                 }
                 if usage.matches > usage.rows.len() {
@@ -789,6 +804,8 @@ impl UsageView {
             self.focused_row = None;
             self.pending_recycle = None;
             self.request(ui);
+        } else if let Some((path, folder)) = recycle_request {
+            self.request_recycle(&path, folder);
         }
         action
     }
@@ -966,6 +983,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn right_click_on_folder_name_opens_the_row_actions() {
+        let root = PathBuf::from(r"C:\DiskManagementTest");
+        let folder = root.join("Right-click target");
+        let mut view = UsageView::default();
+        view.load_demo_data(
+            root.clone(), root.clone(), vec![], vec![(folder, 100, true)], vec![], 100, 1,
+        );
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(700.0, 500.0),
+                )),
+                events,
+                ..Default::default()
+            }, |ui| { view.render(ui, &root, true, "Scan", true, false); });
+            output.textures_delta.clear();
+            output
+        };
+        let locate = |output: &egui::FullOutput, text| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(label) if label.galley.text() == text => {
+                    Some(label.pos + label.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+        };
+        let pos = locate(&frame(vec![]), "Right-click target").unwrap();
+        let right = |pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), right(true)]);
+        frame(vec![right(false)]);
+        let menu = frame(vec![]);
+        for label in ["Scan this folder", "Open in Explorer", "Delete folder…", "Copy path"] {
+            assert!(locate(&menu, label).is_some(), "{label} missing from right-click menu");
+        }
+    }
+
+    #[test]
+    fn folder_recycle_review_shows_full_path_and_requires_acknowledgement() {
+        let root = PathBuf::from(r"C:\DiskManagementTest");
+        let folder = root.join("Sample folder");
+        let mut view = UsageView::default();
+        view.load_demo_data(
+            root.clone(), root.clone(), vec![], vec![(folder.clone(), 100, true)], vec![], 100, 1,
+        );
+        view.request_recycle(&folder, true);
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(420.0, 480.0),
+                )),
+                ..Default::default()
+            }, |ui| { view.render(ui, &root, true, "Scan", true, false); });
+            output.textures_delta.clear();
+            texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(label) => Some(label.galley.text().to_owned()),
+                _ => None,
+            }).collect();
+        }
+        assert!(texts.iter().any(|text| text == &folder.display().to_string()));
+        assert!(texts.iter().any(|text| text.contains("entire folder")));
+        assert!(texts.iter().any(|text| text.contains("I understand")));
+        assert!(!view.recycle_acknowledged);
+        assert!(view.recycle_pending.is_none());
+    }
+
+    #[test]
     fn folders_include_nested_bytes_and_search_includes_small_files() {
         let data = growth::Capture {
             files: [
@@ -1005,6 +1093,26 @@ mod tests {
     }
 }
 
+fn usage_row_menu(ui: &mut egui::Ui, path: &Path, folder: bool, enabled: bool) -> RowAction {
+    if folder && ui.add_enabled(enabled, egui::Button::new("Scan this folder")).clicked() {
+        ui.close();
+        return RowAction::Scan;
+    }
+    if ui.button("Open in Explorer").clicked() {
+        open_in_explorer(path);
+        ui.close();
+    }
+    if folder && ui.add_enabled(enabled, egui::Button::new("Delete folder…")).clicked() {
+        ui.close();
+        return RowAction::Recycle;
+    }
+    if ui.button("Copy path").clicked() {
+        ui.ctx().copy_text(path.display().to_string());
+        ui.close();
+    }
+    RowAction::None
+}
+
 fn file_actions(
     ui: &mut egui::Ui,
     path: &Path,
@@ -1014,26 +1122,13 @@ fn file_actions(
 ) -> RowAction {
     let mut act = RowAction::None;
     let draw_menu = |ui: &mut egui::Ui, act: &mut RowAction| {
-        ui.menu_button("⋯", |ui| {
-            if folder
-                && ui
-                    .add_enabled(enabled, egui::Button::new("Scan this folder"))
-                    .clicked()
-            {
-                *act = RowAction::Scan;
-                ui.close();
-            }
-            if ui.button("Open in Explorer").clicked() {
-                open_in_explorer(path);
-                ui.close();
-            }
-            if ui.button("Copy path").clicked() {
-                ui.ctx().copy_text(path.display().to_string());
-                ui.close();
-            }
-        })
-        .response
-        .on_hover_text("More actions");
+        let menu = ui.menu_button("⋯", |ui| usage_row_menu(ui, path, folder, enabled));
+        menu.response.on_hover_text("More actions");
+        if let Some(action) = menu.inner
+            && action != RowAction::None
+        {
+            *act = action;
+        }
     };
 
     if rtl {

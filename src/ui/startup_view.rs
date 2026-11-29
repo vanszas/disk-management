@@ -87,11 +87,9 @@ pub fn render_startup_view(
         );
         ui.checkbox(&mut state.only_enabled, "Enabled only");
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Refresh").clicked() {
-                spawn_startup_refresh(action_tx.clone(), ui.ctx().clone());
-            }
-        });
+        if ui.button("Refresh").clicked() {
+            spawn_startup_refresh(action_tx.clone(), ui.ctx().clone());
+        }
     });
 
     ui.add_space(6.0);
@@ -114,151 +112,153 @@ pub fn render_startup_view(
         .map(|(i, _)| i)
         .collect();
 
-    let avail_w = (ui.available_width() - 14.0).max(320.0);
-    let spacing = ui.spacing().item_spacing.x;
-    let fixed_pad = 16.0 + spacing * 4.0;
-    let name_w = (avail_w * 0.24).clamp(140.0, 230.0);
-    let scope_w = 112.0;
-    let status_w = 80.0;
-    let act_w = 140.0;
-    let cmd_w = (avail_w - name_w - scope_w - status_w - act_w - fixed_pad).max(120.0);
+    super::table_viewport(ui, |ui| {
+        let avail_w = (ui.available_width() - 14.0).max(320.0);
+        let spacing = ui.spacing().item_spacing.x;
+        let fixed_pad = 16.0 + spacing * 4.0;
+        let name_w = (avail_w * 0.24).clamp(140.0, 230.0);
+        let scope_w = 112.0;
+        let status_w = 80.0;
+        let act_w = 140.0;
+        let cmd_w = (avail_w - name_w - scope_w - status_w - act_w - fixed_pad).max(120.0);
 
-    table_header_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            table_cell(ui, name_w, 16.0, false, |ui| {
-                ui.label(RichText::new("Startup App").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, scope_w, 16.0, false, |ui| {
-                ui.label(RichText::new("Scope").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, cmd_w, 16.0, false, |ui| {
-                ui.label(RichText::new("Command / Target").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, status_w, 16.0, false, |ui| {
-                ui.label(RichText::new("Status").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, act_w, 16.0, true, |ui| {
-                ui.label(RichText::new("Actions").size(11.5).strong().color(text_muted()));
+        table_header_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                table_cell(ui, name_w, 16.0, false, |ui| {
+                    ui.label(RichText::new("Startup App").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, scope_w, 16.0, false, |ui| {
+                    ui.label(RichText::new("Scope").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, cmd_w, 16.0, false, |ui| {
+                    ui.label(RichText::new("Command / Target").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, status_w, 16.0, false, |ui| {
+                    ui.label(RichText::new("Status").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, act_w, 16.0, true, |ui| {
+                    ui.label(RichText::new("Actions").size(11.5).strong().color(text_muted()));
+                });
             });
         });
-    });
 
-    ScrollArea::vertical()
-        .id_salt("startup_table_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, 28.0, indices.len(), |ui, range| {
-            let max_name_chars = ((name_w / 7.2) as usize).max(16);
-            let max_cmd_chars = ((cmd_w / 6.8) as usize).max(16);
+        ScrollArea::vertical()
+            .id_salt("startup_table_scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, 28.0, indices.len(), |ui, range| {
+                let max_name_chars = ((name_w / 7.2) as usize).max(16);
+                let max_cmd_chars = ((cmd_w / 6.8) as usize).max(16);
 
-            for row_i in range {
-                let app = &startup_apps[indices[row_i]];
+                for row_i in range {
+                    let app = &startup_apps[indices[row_i]];
 
-                egui::Frame::new()
-                    .fill(if row_i % 2 == 0 { row_even() } else { row_odd() })
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            table_cell(ui, name_w, 20.0, false, |ui| {
-                                status_dot(
-                                    ui,
-                                    if app.protected_reason.is_some() {
-                                        status_warn()
-                                    } else if app.enabled {
-                                        status_safe()
-                                    } else {
-                                        text_dim()
-                                    },
-                                );
-                                ui.label(
-                                    RichText::new(truncate_middle(&app.name, max_name_chars))
-                                        .size(12.0)
-                                        .color(if app.enabled {
-                                            text_primary()
+                    egui::Frame::new()
+                        .fill(if row_i % 2 == 0 { row_even() } else { row_odd() })
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                table_cell(ui, name_w, 20.0, false, |ui| {
+                                    status_dot(
+                                        ui,
+                                        if app.protected_reason.is_some() {
+                                            status_warn()
+                                        } else if app.enabled {
+                                            status_safe()
                                         } else {
-                                            text_muted()
-                                        }),
-                                )
-                                .on_hover_text(&app.name);
-                            });
-
-                            table_cell(ui, scope_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(app.scope.label())
-                                        .size(11.5)
-                                        .color(text_muted()),
-                                );
-                            });
-
-                            table_cell(ui, cmd_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(truncate_middle(&app.command, max_cmd_chars))
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(text_dim()),
-                                )
-                                .on_hover_text(&app.command);
-                            });
-
-                            table_cell(ui, status_w, 20.0, false, |ui| {
-                                ui.label(
-                                    RichText::new(if app.enabled { "Enabled" } else { "Disabled" })
-                                        .size(11.5)
-                                        .color(if app.enabled { status_safe() } else { text_dim() }),
-                                );
-                            });
-
-                            table_cell(ui, act_w, 20.0, true, |ui| {
-                                if let Some(ref reason) = app.protected_reason {
-                                    ui.add_enabled(
-                                        false,
-                                        egui::Button::new(
-                                            RichText::new("Protected").size(11.0).color(text_dim()),
-                                        )
-                                        .small(),
+                                            text_dim()
+                                        },
+                                    );
+                                    ui.label(
+                                        RichText::new(truncate_middle(&app.name, max_name_chars))
+                                            .size(12.0)
+                                            .color(if app.enabled {
+                                                text_primary()
+                                            } else {
+                                                text_muted()
+                                            }),
                                     )
-                                    .on_disabled_hover_text(reason);
-                                } else {
-                                    let btn_label = if app.enabled { "Disable" } else { "Enable" };
-                                    if ui
-                                        .add_enabled(
-                                            !action_busy,
+                                    .on_hover_text(&app.name);
+                                });
+
+                                table_cell(ui, scope_w, 20.0, false, |ui| {
+                                    ui.label(
+                                        RichText::new(app.scope.label())
+                                            .size(11.5)
+                                            .color(text_muted()),
+                                    );
+                                });
+
+                                table_cell(ui, cmd_w, 20.0, false, |ui| {
+                                    ui.label(
+                                        RichText::new(truncate_middle(&app.command, max_cmd_chars))
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(text_dim()),
+                                    )
+                                    .on_hover_text(&app.command);
+                                });
+
+                                table_cell(ui, status_w, 20.0, false, |ui| {
+                                    ui.label(
+                                        RichText::new(if app.enabled { "Enabled" } else { "Disabled" })
+                                            .size(11.5)
+                                            .color(if app.enabled { status_safe() } else { text_dim() }),
+                                    );
+                                });
+
+                                table_cell(ui, act_w, 20.0, true, |ui| {
+                                    if let Some(ref reason) = app.protected_reason {
+                                        ui.add_enabled(
+                                            false,
                                             egui::Button::new(
-                                                RichText::new(btn_label).size(11.0).color(
-                                                    if app.enabled {
-                                                        status_warn()
-                                                    } else {
-                                                        status_safe()
-                                                    },
-                                                ),
+                                                RichText::new("Protected").size(11.0).color(text_dim()),
                                             )
                                             .small(),
                                         )
-                                        .clicked()
-                                    {
-                                        let next = !app.enabled;
-                                        *on_action_started = Some(format!(
-                                            "{} startup for {}...",
-                                            if next { "Enabling" } else { "Disabling" },
-                                            app.name
-                                        ));
-                                        spawn_toggle_startup(
-                                            app.clone(),
-                                            next,
-                                            action_tx.clone(),
-                                            ui.ctx().clone(),
-                                        );
+                                        .on_disabled_hover_text(reason);
+                                    } else {
+                                        let btn_label = if app.enabled { "Disable" } else { "Enable" };
+                                        if ui
+                                            .add_enabled(
+                                                !action_busy,
+                                                egui::Button::new(
+                                                    RichText::new(btn_label).size(11.0).color(
+                                                        if app.enabled {
+                                                            status_warn()
+                                                        } else {
+                                                            status_safe()
+                                                        },
+                                                    ),
+                                                )
+                                                .small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            let next = !app.enabled;
+                                            *on_action_started = Some(format!(
+                                                "{} startup for {}...",
+                                                if next { "Enabling" } else { "Disabling" },
+                                                app.name
+                                            ));
+                                            spawn_toggle_startup(
+                                                app.clone(),
+                                                next,
+                                                action_tx.clone(),
+                                                ui.ctx().clone(),
+                                            );
+                                        }
                                     }
-                                }
 
-                                if let Some(exe) = extract_exe_path(&app.command) {
-                                    let p = Path::new(&exe);
-                                    if p.exists() && ui.small_button("Open").clicked() {
-                                        open_in_explorer(p);
+                                    if let Some(exe) = extract_exe_path(&app.command) {
+                                        let p = Path::new(&exe);
+                                        if p.exists() && ui.small_button("Open").clicked() {
+                                            open_in_explorer(p);
+                                        }
                                     }
-                                }
+                                });
                             });
                         });
-                    });
-            }
-        });
+                }
+            });
+    });
 }

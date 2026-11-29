@@ -58,23 +58,21 @@ pub fn render_files_view(
         );
         ui.checkbox(&mut state.hide_protected, "Hide protected system files");
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new("Sort:").size(11.5).color(text_dim()));
-            for (kind, label) in [
-                (FileSort::Modified, "Date"),
-                (FileSort::Name, "Name"),
-                (FileSort::Size, "Size"),
-            ] {
-                if ui.selectable_label(state.sort_by == kind, label).clicked() {
-                    if state.sort_by == kind {
-                        state.sort_desc = !state.sort_desc;
-                    } else {
-                        state.sort_by = kind;
-                        state.sort_desc = kind != FileSort::Name;
-                    }
+        ui.label(RichText::new("Sort:").size(11.5).color(text_dim()));
+        for (kind, label) in [
+            (FileSort::Modified, "Date"),
+            (FileSort::Name, "Name"),
+            (FileSort::Size, "Size"),
+        ] {
+            if ui.selectable_label(state.sort_by == kind, label).clicked() {
+                if state.sort_by == kind {
+                    state.sort_desc = !state.sort_desc;
+                } else {
+                    state.sort_by = kind;
+                    state.sort_desc = kind != FileSort::Name;
                 }
             }
-        });
+        }
     });
 
     ui.add_space(6.0);

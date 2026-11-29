@@ -1,5 +1,7 @@
 use crate::{actions::open_in_explorer, models::format_bytes};
-use egui::{Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use egui::{
+    Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,6 +15,7 @@ pub enum TreemapAction {
     None,
     Drill(PathBuf),
     Scan(PathBuf),
+    Recycle(PathBuf),
 }
 
 pub struct TreemapRenderOut {
@@ -104,12 +107,7 @@ fn worst_ratio(row: &[(usize, f64)], extra: Option<f64>, side: f64) -> f64 {
     (w2 * max_a / s2).max(s2 / (w2 * min_a))
 }
 
-fn commit_row(
-    row: &[(usize, f64)],
-    rem: &mut Rect,
-    is_last_row: bool,
-    out: &mut Vec<TreemapRect>,
-) {
+fn commit_row(row: &[(usize, f64)], rem: &mut Rect, is_last_row: bool, out: &mut Vec<TreemapRect>) {
     let row_sum: f64 = row.iter().map(|&(_, a)| a).sum();
     if row_sum <= 0.0 || !rem.is_positive() {
         for &(idx, _) in row {
@@ -170,6 +168,20 @@ fn commit_row(
     }
 }
 
+const SHARE_BANDS: [(f64, &str, [u8; 3], [u8; 3]); 4] = [
+    (25.0, "25%+", [237, 105, 88], [216, 83, 64]),
+    (10.0, "10–<25%", [216, 163, 66], [185, 120, 31]),
+    (2.0, "2–<10%", [87, 156, 223], [56, 116, 182]),
+    (0.0, "<2%", [115, 132, 154], [105, 123, 144]),
+];
+
+fn share_band(share_pct: f64) -> usize {
+    SHARE_BANDS
+        .iter()
+        .position(|(minimum, ..)| share_pct >= *minimum)
+        .unwrap_or(SHARE_BANDS.len() - 1)
+}
+
 pub fn render(
     ui: &mut egui::Ui,
     rows: &[(PathBuf, u64, bool)],
@@ -197,11 +209,26 @@ pub fn render(
     let c = super::super::theme::colors();
     let light = super::super::theme::is_light_mode();
     let accent = super::super::theme::accent();
-    let accent_sub = super::super::theme::accent_subtle();
     let surface = super::super::theme::bg_surface();
     let elevated = super::super::theme::bg_elevated();
     let fg_primary = super::super::theme::text_primary();
     let fg_muted = super::super::theme::text_muted();
+
+    let tones = SHARE_BANDS.map(|(_, _, dark, daylight)| {
+        let [r, g, b] = if light { daylight } else { dark };
+        Color32::from_rgb(r, g, b)
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("Share of current view");
+        for ((_, label, ..), tone) in SHARE_BANDS.iter().zip(tones) {
+            ui.horizontal(|ui| {
+                let (swatch, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                ui.painter().rect_filled(swatch, 2.0, tone);
+                ui.label(*label);
+            });
+        }
+    });
+    ui.add_space(4.0);
 
     let canvas_bg = if light { elevated } else { c.background };
     let canvas_h = (ui.available_height() - 28.0).clamp(320.0, 640.0);
@@ -212,7 +239,7 @@ pub fn render(
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
-            let avail_w = ui.available_width().max(220.0);
+            let avail_w = ui.available_width().max(1.0);
             let (canvas_rect, _) =
                 ui.allocate_exact_size(Vec2::new(avail_w, canvas_h), Sense::hover());
 
@@ -223,9 +250,9 @@ pub fn render(
                 sizes.iter().copied().sum::<u64>().max(1)
             };
 
-            let mut hovered_tile_data: Option<(Rect, String, String, u64, f64, bool)> = None;
+            let mut hovered_tile_data: Option<(&Path, String, u64, f64, bool)> = None;
 
-            for (rank, tile) in tiles.iter().enumerate() {
+            for tile in &tiles {
                 let (path, bytes, is_folder) = &rows[tile.index];
                 let gap = if tile.rect.width() > 8.0 && tile.rect.height() > 8.0 {
                     1.75
@@ -242,35 +269,20 @@ pub fn render(
                 let tile_id = ui.make_persistent_id(("treemap_tile", path));
                 let resp = ui.interact(draw_rect, tile_id, Sense::click());
                 let is_hovered = resp.hovered() || demo_hover_row == Some(tile.index);
-                let hover_t = ui.ctx().animate_bool_with_time(
-                    tile_id.with("hover"),
-                    is_hovered,
-                    0.12,
-                );
+                let hover_t =
+                    ui.ctx()
+                        .animate_bool_with_time(tile_id.with("hover"), is_hovered, 0.12);
 
                 if resp.hovered() && *is_folder {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
 
-                let rank_mix = ((rank % 6) as f32) * 0.08;
-                let base_fill = if *is_folder {
-                    let folder_tint = lerp_col(surface, accent_sub, if light { 0.42 } else { 0.55 });
-                    lerp_col(folder_tint, elevated, rank_mix)
-                } else {
-                    lerp_col(surface, elevated, if light { 0.20 + rank_mix } else { 0.45 + rank_mix })
-                };
-                let hover_fill = if *is_folder {
-                    lerp_col(base_fill, accent_sub, 0.72)
-                } else {
-                    lerp_col(base_fill, c.hover, 0.85)
-                };
-                let fill = lerp_col(base_fill, hover_fill, hover_t);
-
-                let base_border = if *is_folder {
-                    lerp_col(c.border, accent, if light { 0.28 } else { 0.24 })
-                } else {
-                    c.border
-                };
+                let share_pct = (*bytes as f64 / share_denom as f64) * 100.0;
+                let band = share_band(share_pct);
+                let tone = tones[band];
+                let strength = [0.48, 0.34, 0.29, 0.17][band];
+                let fill = lerp_col(surface, tone, strength + hover_t * 0.06);
+                let base_border = lerp_col(c.border, tone, 0.65);
 
                 let radius = if draw_rect.width() >= 14.0 && draw_rect.height() >= 14.0 {
                     CornerRadius::same(6)
@@ -280,26 +292,7 @@ pub fn render(
 
                 let p = ui.painter();
 
-                // Soft emerald outer glow on hover
-                if hover_t > 0.04 && draw_rect.width() >= 6.0 && draw_rect.height() >= 6.0 {
-                    let glow_alpha = (95.0 * hover_t).round() as u8;
-                    p.rect_stroke(
-                        draw_rect.expand(1.5),
-                        CornerRadius::same(radius.nw.saturating_add(1)),
-                        Stroke::new(
-                            3.0,
-                            Color32::from_rgba_unmultiplied(
-                                accent.r(),
-                                accent.g(),
-                                accent.b(),
-                                glow_alpha,
-                            ),
-                        ),
-                        StrokeKind::Outside,
-                    );
-                }
-
-                let border_col = lerp_col(base_border, accent, hover_t);
+                let border_col = lerp_col(base_border, tone, hover_t);
                 let border_w = 1.0 + 0.6 * hover_t;
                 p.rect(
                     draw_rect,
@@ -309,57 +302,30 @@ pub fn render(
                     StrokeKind::Inside,
                 );
 
-                // Subtle raised top bevel on dark tiles
-                if !light && draw_rect.width() >= 16.0 && draw_rect.height() >= 12.0 {
-                    let bevel_alpha = if *is_folder { 28 } else { 18 };
-                    p.line_segment(
-                        [
-                            Pos2::new(draw_rect.left() + 4.0, draw_rect.top() + 1.5),
-                            Pos2::new(draw_rect.right() - 4.0, draw_rect.top() + 1.5),
-                        ],
-                        Stroke::new(
-                            1.0,
-                            Color32::from_rgba_unmultiplied(
-                                fg_primary.r(),
-                                fg_primary.g(),
-                                fg_primary.b(),
-                                bevel_alpha,
-                            ),
-                        ),
-                    );
-                }
-
-                // Emerald indicator strip on folder tiles
-                if *is_folder && draw_rect.width() >= 12.0 && draw_rect.height() >= 12.0 {
-                    let strip_h = (draw_rect.height() - 10.0).clamp(4.0, 22.0);
-                    let strip_rect = Rect::from_min_size(
-                        Pos2::new(draw_rect.left() + 4.0, draw_rect.top() + 5.0),
-                        Vec2::new(2.5, strip_h),
-                    );
-                    let strip_alpha = if is_hovered { 255 } else { 195 };
-                    p.rect_filled(
-                        strip_rect,
-                        CornerRadius::same(2),
-                        Color32::from_rgba_unmultiplied(
-                            accent.r(),
-                            accent.g(),
-                            accent.b(),
-                            strip_alpha,
-                        ),
-                    );
-                }
-
                 let rel_name = path
                     .strip_prefix(current_folder)
                     .unwrap_or(path)
                     .display()
                     .to_string();
-                let share_pct = (*bytes as f64 / share_denom as f64) * 100.0;
                 let size_str = format_bytes(*bytes);
 
                 // Draw clipped labels when tile has sufficient area
                 if draw_rect.width() >= 48.0 && draw_rect.height() >= 24.0 {
-                    let left_pad = if *is_folder { 10.0 } else { 7.0 };
+                    let protected = crate::safety::classify_path_safety(path)
+                        .protected_reason()
+                        .is_some();
+                    let left_pad = if protected { 24.0 } else { 7.0 };
+                    if protected {
+                        super::super::icons::draw_nav_icon(
+                            p,
+                            Rect::from_min_size(
+                                draw_rect.min + Vec2::new(6.0, 5.0),
+                                Vec2::splat(13.0),
+                            ),
+                            super::super::icons::NavIcon::Locksmith,
+                            fg_primary,
+                        );
+                    }
                     let inner = Rect::from_min_max(
                         Pos2::new(draw_rect.left() + left_pad, draw_rect.top() + 5.0),
                         Pos2::new(draw_rect.right() - 6.0, draw_rect.bottom() - 5.0),
@@ -376,12 +342,9 @@ pub fn render(
 
                         if inner.height() >= 30.0 && inner.width() >= 52.0 {
                             let meta = format!("{size_str} · {share_pct:.1}%");
-                            let meta_col = if *is_folder { accent } else { fg_muted };
-                            let meta_galley = clipped.layout_no_wrap(
-                                meta,
-                                FontId::proportional(10.5),
-                                meta_col,
-                            );
+                            let meta_col = fg_primary;
+                            let meta_galley =
+                                clipped.layout_no_wrap(meta, FontId::proportional(10.5), meta_col);
                             clipped.galley(
                                 Pos2::new(inner.left(), inner.top() + 16.0),
                                 meta_galley,
@@ -420,6 +383,10 @@ pub fn render(
                         open_in_explorer(path);
                         ui.close();
                     }
+                    if *is_folder && ui.add_enabled(enabled, egui::Button::new("Delete folder…")).clicked() {
+                        out.action = TreemapAction::Recycle(path.clone());
+                        ui.close();
+                    }
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(path.display().to_string());
                         ui.close();
@@ -428,22 +395,14 @@ pub fn render(
 
                 if resp.hovered() {
                     out.hovered = Some((rel_name.clone(), *bytes, path.clone(), *is_folder));
-                    hovered_tile_data = Some((
-                        draw_rect,
-                        path.display().to_string(),
-                        rel_name,
-                        *bytes,
-                        share_pct,
-                        *is_folder,
-                    ));
+                    hovered_tile_data =
+                        Some((path.as_path(), rel_name, *bytes, share_pct, *is_folder));
                 } else if demo_hover_row == Some(tile.index) && out.hovered.is_none() {
                     out.hovered = Some((rel_name, *bytes, path.clone(), *is_folder));
                 }
             }
 
-            if let Some((_tile_rect, full_path, name, bytes, share_pct, is_folder)) =
-                hovered_tile_data
-            {
+            if let Some((path, name, bytes, share_pct, is_folder)) = hovered_tile_data {
                 egui::Tooltip::always_open(
                     ui.ctx().clone(),
                     ui.layer_id(),
@@ -455,7 +414,12 @@ pub fn render(
                     ui.horizontal(|ui| {
                         let badge_lbl = if is_folder { "FOLDER" } else { "FILE" };
                         let badge_col = if is_folder { accent } else { fg_muted };
-                        ui.label(RichText::new(badge_lbl).size(10.0).strong().color(badge_col));
+                        ui.label(
+                            RichText::new(badge_lbl)
+                                .size(10.0)
+                                .strong()
+                                .color(badge_col),
+                        );
                         ui.label(RichText::new(&name).strong().color(fg_primary));
                     });
                     ui.label(
@@ -463,7 +427,16 @@ pub fn render(
                             .strong()
                             .color(accent),
                     );
-                    ui.label(RichText::new(full_path).size(11.0).color(fg_muted));
+                    ui.label(
+                        RichText::new(path.display().to_string())
+                            .size(11.0)
+                            .color(fg_muted),
+                    );
+                    if let Some(reason) =
+                        crate::safety::classify_path_safety(path).protected_reason()
+                    {
+                        ui.label(format!("Protected · {reason}"));
+                    }
                     ui.weak(if is_folder {
                         "Click to drill down · Right-click for actions"
                     } else {
@@ -480,7 +453,9 @@ pub fn render(
 fn lerp_col(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| -> u8 {
-        (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
     };
     Color32::from_rgba_unmultiplied(
         mix(a.r(), b.r()),
@@ -493,6 +468,21 @@ fn lerp_col(a: Color32, b: Color32, t: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_colors_follow_the_legend_boundaries() {
+        for (share, band) in [
+            (40.6, 0),
+            (25.0, 0),
+            (24.99, 1),
+            (10.0, 1),
+            (9.99, 2),
+            (2.0, 2),
+            (1.99, 3),
+        ] {
+            assert_eq!(share_band(share), band);
+        }
+    }
 
     fn assert_valid_layout(sizes: &[u64], bounds: Rect) {
         let tiles = compute_squarified_layout(sizes, bounds);

@@ -218,7 +218,11 @@ where
 
         let has_next = unsafe { FindNextFileW(handle.0, &mut data) != 0 };
         if !has_next {
-            break;
+            return if unsafe { GetLastError() } == ERROR_NO_MORE_FILES {
+                Ok(())
+            } else {
+                Err(())
+            };
         }
     }
 

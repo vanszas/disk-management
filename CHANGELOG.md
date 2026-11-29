@@ -6,12 +6,20 @@ For maintainers: add user-visible changes under **Unreleased**, then move them i
 
 ## [Unreleased]
 
+### Added
+- **Disk Usage** can move a folder to the Recycle Bin from the list menu or treemap. Review the exact path and acknowledge that the entire folder will move.
+- **Settings → Daily cleanup** lets you check individual temp and cache locations, set a local run time, and choose a minimum file age. Cleanup runs through the tray monitor and permanently deletes eligible old files from checked locations.
+
 ### Fixed
+- Overview, Heavy Files, Cleanup, and system tables keep their row buttons visible. On narrow windows, wide tables scroll independently of the page controls.
 - The tray monitor retries every two seconds while Windows is getting the notification area ready. It restores its icon if Windows Explorer restarts.
 - **Settings → Background monitoring** shows whether Windows registered the icon and offers **Retry tray icon**. If the icon is registered, check the hidden-icons arrow near the clock.
 
 ### Changed
-- **Settings → What's New** shows the full changelog inside the app, even offline. When a newer version is available, its release notes appear at the top before you download it.
+- **Settings → Daily cleanup** shows the current size of each cache and the total for checked locations. Use **Refresh sizes** to update them without rescanning the drive.
+- Right-click a **Disk Usage** list row to open the same actions as its **⋯** menu.
+- **Disk Usage → Treemap** uses coral, amber, blue, and slate to show each item's share of the current view. The legend explains the ranges, and a lock marks protected items.
+- **Settings → View changelog** opens a compact dialog with grouped notes and a version dropdown. Read older releases offline or review the available update before downloading.
 - GitHub releases use the matching version's notes from this file.
 
 ### What you need to do

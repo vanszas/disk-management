@@ -228,10 +228,16 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<u64, String> {
     if crate::storage::user_protected(path, path.is_dir()) {
         return Err("Path contains protected data".into());
     }
-    if !path.exists() {
-        return Err("Path no longer exists".to_string());
+    use std::os::windows::fs::MetadataExt;
+
+    let metadata = fs::symlink_metadata(path).map_err(|err| err.to_string())?;
+    if path.parent().is_none() || metadata.file_attributes() & 0x400 != 0 {
+        return Err("Drive roots and redirected items cannot be recycled".into());
     }
     let canonical = path.canonicalize().map_err(|err| err.to_string())?;
+    if !crate::storage::local_volume(&canonical) {
+        return Err("Only items on local drives can be recycled".into());
+    }
     if crate::storage::normalized(path) != crate::storage::normalized(&canonical) {
         return Err("Redirected path".into());
     }
@@ -246,22 +252,7 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<u64, String> {
         fs::metadata(path).map(|m| m.len()).unwrap_or(0)
     };
 
-    let trash_res = trash::delete(path);
-    if trash_res.is_err() || path.exists() {
-        if safety == PathSafety::AllowedCache {
-            clear_readonly_recursive(path);
-            let fallback = if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            };
-            if let Err(e) = fallback {
-                return Err(format!("Failed to delete: {e}"));
-            }
-        } else if let Err(e) = trash_res {
-            return Err(format!("Failed to move to Recycle Bin: {e}"));
-        }
-    }
+    trash::delete(path).map_err(|err| format!("Failed to move to Recycle Bin: {err}"))?;
 
     if path.exists() {
         return Err("Item could not be deleted (file may be locked or require admin)".to_string());
@@ -486,7 +477,11 @@ pub fn spawn_recycle_path(
 
         let drive = crate::storage::drive_letter(&path);
         let before = drive.as_deref().and_then(crate::storage::free);
-        let outcome = move_to_recycle_bin(&path);
+        let outcome = if path.is_dir() == is_folder {
+            move_to_recycle_bin(&path)
+        } else {
+            Err("Item changed since the scan. Scan again before recycling it.".into())
+        };
         let after = drive.as_deref().and_then(crate::storage::free);
         let audit = crate::storage::record(&crate::storage::ActionRecord {
             at: chrono::Local::now(), action: "Remove item".into(), path: path.clone(),
@@ -1106,7 +1101,17 @@ pub struct WatchdogCleanReport {
 /// Requires `PathSafety::AllowedCache` and `!user_protected`, and explicitly
 /// rejects Dev Bloat folders, AI model caches, OS/Program directories, and user folders.
 pub fn is_watchdog_eligible_dir(dir: &Path) -> bool {
-    if crate::storage::user_protected(dir, true) {
+    if !dir.is_absolute()
+        || dir.parent().is_none()
+        || crate::storage::user_protected(dir, true)
+        || std::env::var_os("USERPROFILE").is_some_and(|profile| {
+            let profile = PathBuf::from(profile);
+            crate::storage::inside(&profile, dir)
+                || ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"]
+                    .iter()
+                    .any(|folder| crate::storage::inside(dir, &profile.join(folder)))
+        })
+    {
         return false;
     }
     if classify_path_safety(dir) != PathSafety::AllowedCache {
@@ -1147,85 +1152,73 @@ pub fn is_watchdog_eligible_dir(dir: &Path) -> bool {
     !BLOCKED_SUFFIXES.iter().any(|s| has_segment(s))
 }
 
-fn clean_stale_cache_entries(dir: &Path, cutoff: Option<std::time::SystemTime>) -> (u64, u64) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (0, 0);
-    };
+fn clean_stale_cache_entries(
+    dir: &Path,
+    cutoff: std::time::SystemTime,
+    selected: impl Fn(&Path) -> bool,
+) -> (u64, u64) {
+    use std::os::windows::fs::MetadataExt;
+
+    let mut folders = vec![dir.to_owned()];
     let mut deleted = 0u64;
-    let mut freed = 0u64;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if crate::storage::user_protected(&p, true) {
+    let mut bytes = 0u64;
+    while let Some(folder) = folders.pop() {
+        if !is_watchdog_eligible_dir(&folder)
+            || !folder.canonicalize().is_ok_and(|real| {
+                crate::storage::normalized(&folder) == crate::storage::normalized(&real)
+            })
+        {
             continue;
         }
-        if matches!(classify_path_safety(&p), PathSafety::ProtectedSystem(_)) {
-            continue;
-        }
-        let Ok(meta) = fs::symlink_metadata(&p) else {
+        let Ok(entries) = fs::read_dir(&folder) else {
             continue;
         };
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            continue;
-        }
-        if let Some(cutoff_time) = cutoff {
-            let Ok(modified) = meta.modified() else {
+        for entry in entries.flatten() {
+            if !selected(dir) {
+                return (deleted, bytes);
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if modified > cutoff_time {
-                if meta.is_dir() {
-                    let (sub_del, sub_freed) = clean_stale_cache_entries(&p, cutoff);
-                    deleted += sub_del;
-                    freed = freed.saturating_add(sub_freed);
-                }
+            if meta.file_attributes() & 0x400 != 0 {
                 continue;
             }
-        }
-        let est_bytes = if meta.is_dir() {
-            measure_dir_size(&p).0
-        } else {
-            meta.len()
-        };
-        if remove_allowlisted_entry(&p).is_ok() {
-            deleted += 1;
-            freed = freed.saturating_add(est_bytes);
+            if meta.is_dir() {
+                folders.push(path);
+            } else if meta.is_file()
+                && meta.modified().is_ok_and(|modified| modified <= cutoff)
+                && is_watchdog_eligible_dir(&path)
+                && let Ok(safe) = crate::storage::safe_file(&path)
+                && fs::remove_file(safe).is_ok()
+            {
+                deleted += 1;
+                bytes = bytes.saturating_add(meta.len());
+            }
         }
     }
-    (deleted, freed)
+    (deleted, bytes)
 }
 
 pub fn run_watchdog_clean(cfg: &crate::storage::AutoCleanConfig) -> Result<WatchdogCleanReport, String> {
     let now_epoch = chrono::Local::now().timestamp();
-    run_watchdog_clean_at(cfg, now_epoch)
+    run_watchdog_clean_at(cfg, now_epoch, crate::storage::daily_target_selected)
 }
 
 pub fn run_watchdog_clean_at(
     cfg: &crate::storage::AutoCleanConfig,
     now_epoch: i64,
+    selected: impl Fn(&Path) -> bool,
 ) -> Result<WatchdogCleanReport, String> {
-    if !cfg.enabled {
-        return Err("Auto-clean watchdog is disabled".to_string());
+    let now = chrono::DateTime::from_timestamp(now_epoch, 0)
+        .ok_or("Invalid cleanup time")?
+        .with_timezone(&chrono::Local);
+    if !cfg.due(now, None) {
+        return Err("Daily cleanup is not scheduled for this time or has no selected targets".into());
     }
-    if cfg.last_run_epoch > 0 && now_epoch.saturating_sub(cfg.last_run_epoch) < 86_400 {
-        return Err("Auto-clean watchdog is within its 24h cooldown".to_string());
-    }
-
-    let candidates: Vec<PathBuf> = if cfg.target_allowlist.is_empty() {
-        crate::scanner::junk::scan_known_junk()
-            .into_iter()
-            .filter(|item| {
-                item.risk == crate::models::JunkRisk::Safe && item.category != "Dev Bloat"
-            })
-            .map(|item| item.path)
-            .collect()
-    } else {
-        cfg.target_allowlist.clone()
-    };
-
-    let cutoff = (cfg.max_cache_age_days > 0).then(|| {
-        std::time::SystemTime::now()
-            - std::time::Duration::from_secs(u64::from(cfg.max_cache_age_days) * 86_400)
-    });
+    let cutoff = std::time::SystemTime::now()
+        - std::time::Duration::from_secs(u64::from(cfg.max_cache_age_days.clamp(1, 365)) * 86_400);
+    let candidates = cfg.target_allowlist.clone();
 
     let mut report = WatchdogCleanReport::default();
     for dir in candidates {
@@ -1246,7 +1239,9 @@ pub fn run_watchdog_clean_at(
             report.skipped_targets += 1;
             continue;
         };
-        if crate::storage::normalized(&dir) != crate::storage::normalized(&canonical) {
+        if !crate::storage::local_volume(&canonical)
+            || crate::storage::normalized(&dir) != crate::storage::normalized(&canonical)
+        {
             report.skipped_targets += 1;
             continue;
         }
@@ -1255,11 +1250,21 @@ pub fn run_watchdog_clean_at(
             continue;
         }
 
-        let (deleted, freed) = clean_stale_cache_entries(&dir, cutoff);
+        let (deleted, freed) = clean_stale_cache_entries(&dir, cutoff, &selected);
         if deleted > 0 {
             report.cleaned_targets += 1;
             report.deleted_items += deleted;
             report.freed_bytes = report.freed_bytes.saturating_add(freed);
+            let _ = crate::storage::record(&crate::storage::ActionRecord {
+                at: chrono::Local::now(),
+                action: "Daily cleanup".into(),
+                path: dir.clone(),
+                destination: None,
+                verified_digest: None,
+                before: None,
+                after: None,
+                result: format!("Deleted {deleted} files · {} logical size", format_bytes(freed)),
+            });
         }
     }
 
@@ -1271,16 +1276,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn daily_cleanup_does_not_remove_new_files_in_an_old_folder() -> std::io::Result<()> {
+        use std::fs::FileTimes;
+        use std::time::{Duration, SystemTime};
+
+        let base = std::env::temp_dir().join(format!("dm-cleanup-test-{}", std::process::id()));
+        fs::create_dir(&base)?;
+        let result = (|| {
+            let cache = base.join(r"AppData\Local\Temp");
+            let subfolder = cache.join("old-folder");
+            let project = cache.join("node_modules");
+            fs::create_dir_all(&subfolder)?;
+            fs::create_dir_all(&project)?;
+            let fresh = subfolder.join("fresh.tmp");
+            fs::write(&fresh, "keep")?;
+            let past = SystemTime::now() - Duration::from_secs(86_400 * 10);
+            let stale = subfolder.join("stale.tmp");
+            let blocked = project.join("stale-project-file.tmp");
+            for path in [&stale, &blocked] {
+                fs::write(path, "old")?;
+                fs::File::options().write(true).open(path)?
+                    .set_times(FileTimes::new().set_modified(past))?;
+            }
+            let cutoff = SystemTime::now() - Duration::from_secs(86_400);
+            assert_eq!(clean_stale_cache_entries(&cache, cutoff, |_| false), (0, 0));
+            assert_eq!(clean_stale_cache_entries(&cache, cutoff, |_| true), (1, 3));
+            assert!(!stale.exists());
+            assert!(fresh.exists() && blocked.exists());
+            Ok(())
+        })();
+        result.and(fs::remove_dir_all(base))
+    }
+
+    #[test]
     fn watchdog_guards_reject_disabled_cooldown_and_unsafe_paths() {
         let disabled = crate::storage::AutoCleanConfig::default();
-        assert!(run_watchdog_clean_at(&disabled, 200_000).is_err());
+        assert!(run_watchdog_clean_at(&disabled, 200_000, |_| true).is_err());
 
         let cooldown = crate::storage::AutoCleanConfig {
             enabled: true,
             last_run_epoch: 100_000,
             ..Default::default()
         };
-        assert!(run_watchdog_clean_at(&cooldown, 100_000 + 3600).is_err());
+        assert!(run_watchdog_clean_at(&cooldown, 100_000 + 3600, |_| true).is_err());
 
         assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Windows\Temp")));
         assert!(!is_watchdog_eligible_dir(Path::new(r"C:\Windows\System32")));
@@ -1298,7 +1336,9 @@ mod tests {
     fn watchdog_skips_ineligible_allowlist_entries() {
         let cfg = crate::storage::AutoCleanConfig {
             enabled: true,
+            permanent_cleanup_confirmed: true,
             last_run_epoch: 0,
+            hour: 0,
             target_allowlist: vec![
                 PathBuf::from(r"C:\Windows\Temp"),
                 PathBuf::from(r"C:\Projects\repo\node_modules"),
@@ -1306,7 +1346,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let report = run_watchdog_clean_at(&cfg, 200_000).unwrap();
+        let report = run_watchdog_clean_at(&cfg, 200_000, |_| true).unwrap();
         assert_eq!(report.cleaned_targets, 0);
         assert_eq!(report.deleted_items, 0);
         assert_eq!(report.skipped_targets, 3);

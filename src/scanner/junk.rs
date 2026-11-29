@@ -19,28 +19,63 @@ pub fn dir_size_safe(path: &Path) -> (u64, u64) {
         return (path.metadata().map(|m| m.len()).unwrap_or(0), 1);
     }
 
+    let (bytes, files, _) = walk_size(path);
+    (bytes, files)
+}
+
+fn walk_size(path: &Path) -> (u64, u64, bool) {
     let mut total_size = 0u64;
     let mut file_count = 0u64;
+    let mut partial = false;
     let mut stack = vec![path.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
-        let _ = super::win_walk::read_dir_win32(&dir, |e| {
-            if e.is_dir {
-                if !e.is_reparse {
-                    stack.push(dir.join(e.name_os()));
-                }
-            } else if !e.is_reparse {
+        if super::win_walk::read_dir_win32(&dir, |e| {
+            if e.is_reparse {
+                partial = true;
+            } else if e.is_dir {
+                stack.push(dir.join(e.name_os()));
+            } else {
                 total_size = total_size.saturating_add(e.size);
                 file_count += 1;
             }
             true
-        });
+        }).is_err() {
+            partial = true;
+        }
     }
 
-    (total_size, file_count)
+    (total_size, file_count, partial)
 }
 
-pub fn scan_known_junk() -> Vec<JunkItem> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CleanupSize {
+    Measured { bytes: u64, partial: bool },
+    Missing,
+    Unavailable,
+}
+
+pub(crate) fn measure_cleanup_location(path: &Path) -> CleanupSize {
+    use std::os::windows::fs::MetadataExt;
+
+    if !crate::storage::local_volume(path) {
+        return CleanupSize::Unavailable;
+    }
+    match path.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => CleanupSize::Missing,
+        Ok(meta) if meta.is_dir() && meta.file_attributes() & 0x400 == 0
+            && path.canonicalize().is_ok_and(|real| {
+                crate::storage::normalized(path) == crate::storage::normalized(&real)
+            }) =>
+        {
+            let (bytes, _, partial) = walk_size(path);
+            CleanupSize::Measured { bytes, partial }
+        }
+        _ => CleanupSize::Unavailable,
+    }
+}
+
+fn known_targets() -> Vec<KnownTarget> {
     let local_app = env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let app_data = env::var_os("APPDATA").map(PathBuf::from);
     let user_profile = env::var_os("USERPROFILE").map(PathBuf::from);
@@ -245,7 +280,19 @@ pub fn scan_known_junk() -> Vec<JunkItem> {
         });
     }
 
-    let mut items: Vec<JunkItem> = targets
+    targets
+}
+
+pub fn daily_cleanup_targets() -> Vec<(&'static str, PathBuf)> {
+    known_targets()
+        .into_iter()
+        .filter(|target| target.risk == JunkRisk::Safe && crate::actions::is_watchdog_eligible_dir(&target.path))
+        .map(|target| (target.name, target.path))
+        .collect()
+}
+
+pub fn scan_known_junk() -> Vec<JunkItem> {
+    let mut items: Vec<JunkItem> = known_targets()
         .into_par_iter()
         .filter_map(|t| {
             if !t.path.exists() {

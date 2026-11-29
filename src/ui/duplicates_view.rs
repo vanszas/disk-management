@@ -146,44 +146,42 @@ pub fn render_duplicates_view(
             ui.selectable_value(&mut state.min_size_mb, mb, format!("{mb}MB"));
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if state.scanning {
-                if toolbar_btn(ui, "Stop", BtnStyle::Danger, true).clicked() {
-                    if let Some(ref c) = state.cancel_flag {
-                        c.store(true, Ordering::Relaxed);
+        if state.scanning {
+            if toolbar_btn(ui, "Stop", BtnStyle::Danger, true).clicked() {
+                if let Some(ref c) = state.cancel_flag {
+                    c.store(true, Ordering::Relaxed);
+                }
+            }
+        } else if toolbar_btn(ui, "Find Duplicates", BtnStyle::Primary, true).clicked() {
+            let roots = match state.scope {
+                DupScope::UserLibraries => {
+                    let libs = user_library_roots();
+                    if libs.is_empty() {
+                        vec![PathBuf::from(selected_drive)]
+                    } else {
+                        libs
                     }
                 }
-            } else if toolbar_btn(ui, "Find Duplicates", BtnStyle::Primary, true).clicked() {
-                let roots = match state.scope {
-                    DupScope::UserLibraries => {
-                        let libs = user_library_roots();
-                        if libs.is_empty() {
-                            vec![PathBuf::from(selected_drive)]
-                        } else {
-                            libs
-                        }
-                    }
-                    DupScope::UserProfile => std::env::var_os("USERPROFILE")
-                        .map(|p| vec![PathBuf::from(p)])
-                        .unwrap_or_else(|| vec![PathBuf::from(selected_drive)]),
-                    DupScope::FullDrive => vec![PathBuf::from(selected_drive)],
-                };
-                let cancel = Arc::new(AtomicBool::new(false));
-                state.cancel_flag = Some(Arc::clone(&cancel));
-                state.scanning = true;
-                state.progress = 0.02;
-                state.selected.clear();
-                state.confirm_batch = false;
-                state.progress_text = "Starting duplicate scan...".to_string();
-                spawn_find_duplicates(
-                    roots,
-                    state.min_size_mb,
-                    cancel,
-                    action_tx.clone(),
-                    ui.ctx().clone(),
-                );
-            }
-        });
+                DupScope::UserProfile => std::env::var_os("USERPROFILE")
+                    .map(|p| vec![PathBuf::from(p)])
+                    .unwrap_or_else(|| vec![PathBuf::from(selected_drive)]),
+                DupScope::FullDrive => vec![PathBuf::from(selected_drive)],
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            state.cancel_flag = Some(Arc::clone(&cancel));
+            state.scanning = true;
+            state.progress = 0.02;
+            state.selected.clear();
+            state.confirm_batch = false;
+            state.progress_text = "Starting duplicate scan...".to_string();
+            spawn_find_duplicates(
+                roots,
+                state.min_size_mb,
+                cancel,
+                action_tx.clone(),
+                ui.ctx().clone(),
+            );
+        }
     });
 
     // Smart batch selection bar
@@ -294,162 +292,164 @@ pub fn render_duplicates_view(
         }
     }
 
-    let avail_w = (ui.available_width() - 14.0).max(320.0);
-    let spacing = ui.spacing().item_spacing.x;
-    let fixed_pad = 16.0 + spacing * 5.0;
-    let chk_w = 24.0;
-    let grp_w = 84.0;
-    let date_w = 82.0;
-    let size_w = 84.0;
-    let act_w = 140.0;
-    let path_w = (avail_w - chk_w - grp_w - date_w - size_w - act_w - fixed_pad).max(120.0);
+    super::table_viewport(ui, |ui| {
+        let avail_w = (ui.available_width() - 14.0).max(320.0);
+        let spacing = ui.spacing().item_spacing.x;
+        let fixed_pad = 16.0 + spacing * 5.0;
+        let chk_w = 24.0;
+        let grp_w = 84.0;
+        let date_w = 82.0;
+        let size_w = 84.0;
+        let act_w = 140.0;
+        let path_w = (avail_w - chk_w - grp_w - date_w - size_w - act_w - fixed_pad).max(120.0);
 
-    table_header_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            table_cell(ui, chk_w, 16.0, false, |_| {});
-            table_cell(ui, grp_w, 16.0, false, |ui| {
-                ui.label(RichText::new("Group").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, path_w, 16.0, false, |ui| {
-                ui.label(RichText::new("Duplicate File Path").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, date_w, 16.0, true, |ui| {
-                ui.label(RichText::new("Modified").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, size_w, 16.0, true, |ui| {
-                ui.label(RichText::new("File Size").size(11.5).strong().color(text_muted()));
-            });
-            table_cell(ui, act_w, 16.0, true, |ui| {
-                ui.label(RichText::new("Actions").size(11.5).strong().color(text_muted()));
+        table_header_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                table_cell(ui, chk_w, 16.0, false, |_| {});
+                table_cell(ui, grp_w, 16.0, false, |ui| {
+                    ui.label(RichText::new("Group").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, path_w, 16.0, false, |ui| {
+                    ui.label(RichText::new("Duplicate File Path").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, date_w, 16.0, true, |ui| {
+                    ui.label(RichText::new("Modified").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, size_w, 16.0, true, |ui| {
+                    ui.label(RichText::new("File Size").size(11.5).strong().color(text_muted()));
+                });
+                table_cell(ui, act_w, 16.0, true, |ui| {
+                    ui.label(RichText::new("Actions").size(11.5).strong().color(text_muted()));
+                });
             });
         });
-    });
 
-    ScrollArea::vertical()
-        .id_salt("duplicates_table_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, 36.0, rows.len(), |ui, range| {
-            let max_path_chars = ((path_w / 6.8) as usize).max(16);
-            for row_i in range {
-                let row = &rows[row_i];
-                let full_path = row.path.display().to_string();
-                let bg = if row.group_idx % 2 == 0 {
-                    row_even()
-                } else {
-                    row_odd()
-                };
+        ScrollArea::vertical()
+            .id_salt("duplicates_table_scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, 36.0, rows.len(), |ui, range| {
+                let max_path_chars = ((path_w / 6.8) as usize).max(16);
+                for row_i in range {
+                    let row = &rows[row_i];
+                    let full_path = row.path.display().to_string();
+                    let bg = if row.group_idx % 2 == 0 {
+                        row_even()
+                    } else {
+                        row_odd()
+                    };
 
-                let row_id = ui.make_persistent_id(("dup_focus_row", &row.path));
-                animated_focus_row(ui, row_id, bg, false, |ui, _t| {
-                    ui.horizontal(|ui| {
-                        table_cell(ui, chk_w, 24.0, false, |ui| {
-                            if row.protected_reason.is_none() {
-                                let mut checked = state.selected.contains(&row.path);
-                                if ui.checkbox(&mut checked, "").changed() {
-                                    if checked {
-                                        state.selected.insert(row.path.clone());
-                                    } else {
-                                        state.selected.remove(&row.path);
+                    let row_id = ui.make_persistent_id(("dup_focus_row", &row.path));
+                    animated_focus_row(ui, row_id, bg, false, |ui, _t| {
+                        ui.horizontal(|ui| {
+                            table_cell(ui, chk_w, 24.0, false, |ui| {
+                                if row.protected_reason.is_none() {
+                                    let mut checked = state.selected.contains(&row.path);
+                                    if ui.checkbox(&mut checked, "").changed() {
+                                        if checked {
+                                            state.selected.insert(row.path.clone());
+                                        } else {
+                                            state.selected.remove(&row.path);
+                                        }
                                     }
                                 }
-                            }
-                        });
+                            });
 
-                        table_cell(ui, grp_w, 24.0, false, |ui| {
-                            status_dot(
-                                ui,
-                                if row.is_newest {
-                                    status_safe()
-                                } else {
-                                    status_warn()
-                                },
-                            );
-                            let lbl = if row.is_newest {
-                                format!("#{} Keep", row.group_idx + 1)
-                            } else {
-                                format!("#{} Copy {}", row.group_idx + 1, row.file_idx)
-                            };
-                            ui.label(
-                                RichText::new(lbl)
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(if row.is_newest {
+                            table_cell(ui, grp_w, 24.0, false, |ui| {
+                                status_dot(
+                                    ui,
+                                    if row.is_newest {
                                         status_safe()
                                     } else {
-                                        text_muted()
-                                    }),
-                            )
-                            .on_hover_text(format!(
-                                "Wasted in group: {}",
-                                format_bytes(row.wasted_bytes)
-                            ));
-                        });
+                                        status_warn()
+                                    },
+                                );
+                                let lbl = if row.is_newest {
+                                    format!("#{} Keep", row.group_idx + 1)
+                                } else {
+                                    format!("#{} Copy {}", row.group_idx + 1, row.file_idx)
+                                };
+                                ui.label(
+                                    RichText::new(lbl)
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(if row.is_newest {
+                                            status_safe()
+                                        } else {
+                                            text_muted()
+                                        }),
+                                )
+                                .on_hover_text(format!(
+                                    "Wasted in group: {}",
+                                    format_bytes(row.wasted_bytes)
+                                ));
+                            });
 
-                        table_cell(ui, path_w, 24.0, false, |ui| {
-                            ui.label(
-                                RichText::new(truncate_middle(&full_path, max_path_chars))
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(text_primary()),
-                            )
-                            .on_hover_text(&full_path);
-                        });
+                            table_cell(ui, path_w, 24.0, false, |ui| {
+                                ui.label(
+                                    RichText::new(truncate_middle(&full_path, max_path_chars))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(text_primary()),
+                                )
+                                .on_hover_text(&full_path);
+                            });
 
-                        table_cell(ui, date_w, 24.0, true, |ui| {
-                            ui.label(
-                                RichText::new(&row.modified_str)
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(text_dim()),
-                            );
-                        });
+                            table_cell(ui, date_w, 24.0, true, |ui| {
+                                ui.label(
+                                    RichText::new(&row.modified_str)
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(text_dim()),
+                                );
+                            });
 
-                        table_cell(ui, size_w, 24.0, true, |ui| {
-                            ui.label(
-                                RichText::new(format_bytes(row.size_bytes))
-                                    .size(12.0)
-                                    .monospace()
-                                    .color(text_primary()),
-                            );
-                        });
+                            table_cell(ui, size_w, 24.0, true, |ui| {
+                                ui.label(
+                                    RichText::new(format_bytes(row.size_bytes))
+                                        .size(12.0)
+                                        .monospace()
+                                        .color(text_primary()),
+                                );
+                            });
 
-                        table_cell(ui, act_w, 24.0, true, |ui| {
-                            if let Some(ref reason) = row.protected_reason {
-                                status_badge(ui, "Protected", text_dim())
-                                    .on_hover_text(reason);
-                            } else if state.pending_recycle.as_ref() == Some(&row.path) {
-                                if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
-                                    state.pending_recycle = None;
-                                }
-                                if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy).clicked()
+                            table_cell(ui, act_w, 24.0, true, |ui| {
+                                if let Some(ref reason) = row.protected_reason {
+                                    status_badge(ui, "Protected", text_dim())
+                                        .on_hover_text(reason);
+                                } else if state.pending_recycle.as_ref() == Some(&row.path) {
+                                    if row_btn(ui, "No", BtnStyle::Ghost, true).clicked() {
+                                        state.pending_recycle = None;
+                                    }
+                                    if row_btn(ui, "Confirm", BtnStyle::Danger, !action_busy).clicked()
+                                    {
+                                        *on_action_started = Some(format!(
+                                            "Deleting duplicate {}...",
+                                            row.path
+                                                .file_name()
+                                                .map(|s| s.to_string_lossy().to_string())
+                                                .unwrap_or_default()
+                                        ));
+                                        spawn_recycle_path(
+                                            row.path.clone(),
+                                            false,
+                                            action_tx.clone(),
+                                            ui.ctx().clone(),
+                                        );
+                                        state.pending_recycle = None;
+                                    }
+                                } else if row_btn(ui, "Recycle", BtnStyle::Danger, !action_busy)
+                                    .clicked()
                                 {
-                                    *on_action_started = Some(format!(
-                                        "Deleting duplicate {}...",
-                                        row.path
-                                            .file_name()
-                                            .map(|s| s.to_string_lossy().to_string())
-                                            .unwrap_or_default()
-                                    ));
-                                    spawn_recycle_path(
-                                        row.path.clone(),
-                                        false,
-                                        action_tx.clone(),
-                                        ui.ctx().clone(),
-                                    );
-                                    state.pending_recycle = None;
+                                    state.pending_recycle = Some(row.path.clone());
                                 }
-                            } else if row_btn(ui, "Recycle", BtnStyle::Danger, !action_busy)
-                                .clicked()
-                            {
-                                state.pending_recycle = Some(row.path.clone());
-                            }
-                            if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
-                                open_in_explorer(&row.path);
-                            }
+                                if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
+                                    open_in_explorer(&row.path);
+                                }
+                            });
                         });
                     });
-                });
-                ui.add_space(2.0);
-            }
-        });
+                    ui.add_space(2.0);
+                }
+            });
+    });
 }

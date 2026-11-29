@@ -190,6 +190,7 @@ struct History {
     ram_high: bool,
     bloat_alert_day: Option<NaiveDate>,
     watchdog_day: Option<NaiveDate>,
+    watchdog_last_run: Option<i64>,
 }
 struct BgTickResult {
     day: NaiveDate,
@@ -226,7 +227,7 @@ impl Samples {
         self.peak = self.peak.max(pct);
         pct >= 90 && now - *self.high_since.get_or_insert(now) >= 300
     }
-    fn tick(&mut self, p: &mut storage::Preferences, h: &mut History, n: &mut NOTIFYICONDATAW) {
+    fn tick(&mut self, p: &storage::Preferences, h: &mut History, n: &mut NOTIFYICONDATAW) {
         let m = &p.monitor;
         let now = Local::now();
         let stamp = now.timestamp();
@@ -264,15 +265,14 @@ impl Samples {
                     }
                     if let Some((ran_at, report)) = res.watchdog_ran {
                         h.watchdog_day = Some(res.day);
-                        p.auto_clean.last_run_epoch = ran_at;
-                        let _ = storage::save_preferences(p.clone());
-                        if report.freed_bytes > 0 {
+                        h.watchdog_last_run = Some(ran_at);
+                        if report.deleted_items > 0 {
                             let _ = show(
                                 n,
-                                "Auto-Clean Watchdog",
+                                "Daily cleanup",
                                 &format!(
-                                    "Reclaimed ~{} across {} allowlisted cache folder(s).",
-                                    crate::models::format_bytes(report.freed_bytes),
+                                    "Deleted {} old files across {} selected locations.",
+                                    report.deleted_items,
                                     report.cleaned_targets
                                 ),
                             );
@@ -286,12 +286,8 @@ impl Samples {
             }
         }
         let need_bloat_check = m.bloat_alert && h.bloat_alert_day != Some(day);
-        let need_watchdog = p.auto_clean.enabled
-            && h.watchdog_day != Some(day)
-            && (p.auto_clean.last_run_epoch <= 0
-                || stamp.saturating_sub(p.auto_clean.last_run_epoch) >= 86_400);
-        if (need_bloat_check || need_watchdog)
-            && !(0..900).contains(&(stamp - self.bg_time))
+        let need_watchdog = p.auto_clean.due(now, h.watchdog_day);
+        if (need_watchdog || (need_bloat_check && !(0..900).contains(&(stamp - self.bg_time))))
             && self.bg_rx.is_none()
         {
             self.bg_time = stamp;
@@ -572,6 +568,11 @@ pub fn scan_requested() -> Option<std::path::PathBuf> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| std::path::PathBuf::from(trimmed))
 }
+pub fn last_cleanup_epoch() -> Option<i64> {
+    let bytes = fs::read(storage::data_dir().join("monitor-history.json")).ok()?;
+    serde_json::from_slice::<History>(&bytes).ok()?.watchdog_last_run
+}
+
 pub fn reload() {
     let hwnd = window();
     if !hwnd.is_null() {
@@ -640,11 +641,7 @@ pub fn run() -> io::Result<()> {
         Err(err) if err.raw_os_error() == Some(32) => return Ok(()),
         Err(err) => return Err(err),
     };
-    let read = || -> io::Result<storage::Preferences> {
-        Ok(serde_json::from_slice(&fs::read(
-            dir.join("storage-preferences.json"),
-        )?)?)
-    };
+    let read = storage::reload_preferences;
     let mut prefs = read()?;
     if !prefs.monitor.enabled {
         return Ok(());
@@ -741,7 +738,7 @@ pub fn run() -> io::Result<()> {
                 WM_TIMER if msg.wParam == SAMPLE_TIMER => {
                     ensure_icon(&mut n);
                     if now >= paused_until {
-                        samples.tick(&mut prefs, &mut history, &mut n);
+                        samples.tick(&prefs, &mut history, &mut n);
                         let bytes = serde_json::to_vec(&history)?;
                         if bytes != persisted {
                             let tmp = path.with_extension("tmp");
