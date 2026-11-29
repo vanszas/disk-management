@@ -4,11 +4,11 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
-## [Unreleased]
+## [0.3.1]
 
 ### Added
 - **Disk Usage** can move a folder to the Recycle Bin from the list menu or treemap. Review the exact path and acknowledge that the entire folder will move.
-- **Settings → Daily cleanup** lets you check individual temp and cache locations, set a local run time, and choose a minimum file age. Cleanup runs through the tray monitor and permanently deletes eligible old files from checked locations.
+- **Settings → Daily cleanup** lets you check individual temp and cache locations, set a local run time, and choose a minimum file age. Cleanup runs through the tray monitor and permanently deletes eligible old files after you acknowledge the warning.
 
 ### Fixed
 - Overview, Heavy Files, Cleanup, and system tables keep their row buttons visible. On narrow windows, wide tables scroll independently of the page controls.
@@ -21,6 +21,7 @@ For maintainers: add user-visible changes under **Unreleased**, then move them i
 - **Disk Usage → Treemap** uses coral, amber, blue, and slate to show each item's share of the current view. The legend explains the ranges, and a lock marks protected items.
 - **Settings → View changelog** opens a compact dialog with grouped notes and a version dropdown. Read older releases offline or review the available update before downloading.
 - GitHub releases use the matching version's notes from this file.
+- The project website has a redesigned homepage and a Windows storage guide.
 
 ### What you need to do
 - Turn on **Enable tray monitor** to show the icon. Turn on **Start in the tray when I sign in** if you want it after signing in to Windows.

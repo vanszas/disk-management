@@ -1392,7 +1392,7 @@ impl DiskApp {
                 self.changelog_version = self.changelog_version.min(versions.len().saturating_sub(1));
                 if let Some((selected, _)) = versions.get(self.changelog_version) {
                     egui::ComboBox::from_id_salt("changelog_version")
-                        .selected_text(selected)
+                        .selected_text(format!("Notes for {selected}"))
                         .show_ui(ui, |ui| {
                             for (index, (version, _)) in versions.iter().enumerate() {
                                 ui.selectable_value(&mut self.changelog_version, index, version);
@@ -2454,7 +2454,10 @@ mod layout_tests {
         frame(vec![egui::Event::PointerMoved(open), click(open, true)]);
         frame(vec![click(open, false)]);
         let dialog = frame(vec![]);
-        let picker = find(&dialog, "This build · Unreleased").unwrap();
+        let initial_version = bundled_changelog_versions(include_str!("../../CHANGELOG.md"))
+            .next().unwrap().0;
+        let picker_label = format!("Notes for {initial_version}");
+        let picker = find(&dialog, &picker_label).unwrap();
         frame(vec![egui::Event::PointerMoved(picker), click(picker, true)]);
         frame(vec![click(picker, false)]);
         let popup = frame(vec![]);
