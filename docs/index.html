@@ -1,600 +1,129 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DiskManagement — Fast Windows Disk Space Analyzer, Cache Cleaner &amp; GPU VRAM Monitor</title>
-  <meta name="description" content="Free, open-source Windows 10/11 disk space analyzer, developer &amp; AI cache cleaner, duplicate finder, and live GPU/VRAM &amp; RAM monitor built in Rust. Single portable .exe, zero telemetry, MIT licensed." />
-  <meta name="keywords" content="Windows disk analyzer, disk space visualizer, Windows disk cleaner, VRAM monitor Windows, Ollama VRAM usage, dev cache cleaner, Rust disk utility, WizTree alternative open source, RAM cleaner Windows 11, DiskManagement" />
-  <meta name="author" content="Ivan Susendra (vanszas)" />
-  <meta name="robots" content="index, follow, max-image-preview:large" />
-  <link rel="canonical" href="https://vanszas.github.io/disk-management/" />
-  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-  <meta name="theme-color" content="#0B0D0E" />
-
-  <!-- Open Graph -->
-  <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="DiskManagement" />
-  <meta property="og:title" content="DiskManagement — Fast Windows Disk Analyzer, Cache Cleaner &amp; VRAM Monitor" />
-  <meta property="og:description" content="Single-binary Rust desktop utility for Windows 10/11: fast storage scanning with 0–100% ETA, safe Recycle-Bin dev/AI cache cleanup, duplicate detection, and live GPU/VRAM &amp; RAM monitoring." />
-  <meta property="og:url" content="https://vanszas.github.io/disk-management/" />
-  <meta property="og:image" content="https://vanszas.github.io/disk-management/screenshots/og-card.png" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="DiskManagement Windows Desktop UI showing disk space breakdown and GPU VRAM monitoring" />
-
-  <!-- Twitter Card -->
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="DiskManagement — Windows Disk Analyzer &amp; GPU VRAM Monitor (MIT)" />
-  <meta name="twitter:description" content="Lightweight native Rust tool for Windows 10/11: inspect disk usage with breadcrumb navigation, clean dev caches safely, and track GPU VRAM &amp; RAM live." />
-  <meta name="twitter:image" content="https://vanszas.github.io/disk-management/screenshots/og-card.png" />
-
-  <!-- JSON-LD Structured Data for Google Rich Results -->
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DiskManagement | Free Windows Disk Space Analyzer</title>
+  <meta name="description" content="Find what is taking up space on Windows 10 and 11. Explore large folders in a treemap, review caches, compare disk usage over time, and monitor CPU, GPU, RAM, and VRAM.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="theme-color" content="#0e1110">
+  <link rel="canonical" href="https://vanszas.github.io/disk-management/">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="site.css">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DiskManagement">
+  <meta property="og:title" content="DiskManagement | Free Windows Disk Space Analyzer">
+  <meta property="og:description" content="Find large files, explore disk usage, and review what you can clean. Free and open source for Windows 10 and 11.">
+  <meta property="og:url" content="https://vanszas.github.io/disk-management/">
+  <meta property="og:image" content="https://vanszas.github.io/disk-management/screenshots/og-card.png">
+  <meta property="og:image:alt" content="DiskManagement dashboard showing Windows drive capacity and hardware usage">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "SoftwareApplication",
-        "name": "DiskManagement",
-        "description": "Fast, minimalist Windows disk space analyzer, developer cache cleaner, and live GPU/VRAM & RAM monitor built in Rust.",
-        "url": "https://vanszas.github.io/disk-management/",
-        "downloadUrl": "https://github.com/vanszas/disk-management/releases/download/v0.3.0/disk-management-v0.3.0-windows-x64.exe",
-        "softwareVersion": "0.3.0",
-        "operatingSystem": "Windows 10, Windows 11",
-        "applicationCategory": "UtilitiesApplication",
-        "license": "https://opensource.org/licenses/MIT",
-        "isAccessibleForFree": true,
-        "codeRepository": "https://github.com/vanszas/disk-management",
-        "author": {
-          "@type": "Person",
-          "name": "Ivan Susendra",
-          "url": "https://github.com/vanszas"
-        },
-        "screenshot": [
-          "https://vanszas.github.io/disk-management/screenshots/overview-dark.png",
-          "https://vanszas.github.io/disk-management/screenshots/disk-usage.png",
-          "https://vanszas.github.io/disk-management/screenshots/gpu-vram.png",
-          "https://vanszas.github.io/disk-management/screenshots/cleanup-cache.png"
-        ],
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        }
-      },
-      {
-        "@type": "FAQPage",
-        "mainEntity": [
-          {
-            "@type": "Question",
-            "name": "Does DiskManagement collect telemetry or send data over the internet?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "No. DiskManagement runs 100% locally with zero analytics, tracking SDKs, or external telemetry requests. The optional Ollama VRAM check only queries http://127.0.0.1:11434 on localhost."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Is DiskManagement safe for Windows system files and projects?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. Deletions go to the Windows Recycle Bin by default via the trash crate, critical OS folders and system processes are guarded against modification, and review-risk caches are clearly separated from safe-to-clean caches."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "What license does DiskManagement use?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "DiskManagement is free and open-source under the MIT License. All Rust dependencies and bundled UI fonts are documented in THIRD_PARTY_LICENSES.md, and all icons are original procedural graphics."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Do I need an installer or Administrator privileges?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "No installer is required — DiskManagement ships as a single portable Windows x64 executable. Normal drive scans, GPU/VRAM monitoring, and user-folder cache cleanup work without Administrator elevation."
-            }
-          }
-        ]
-      }
-    ]
+    "@type": "SoftwareApplication",
+    "@id": "https://vanszas.github.io/disk-management/#app",
+    "name": "DiskManagement",
+    "url": "https://vanszas.github.io/disk-management/",
+    "description": "A free Windows disk space analyzer with a treemap, saved scan history, cache review, and live hardware monitoring.",
+    "operatingSystem": "Windows 10, Windows 11",
+    "applicationCategory": "UtilitiesApplication",
+    "downloadUrl": "https://github.com/vanszas/disk-management/releases/latest",
+    "isAccessibleForFree": true,
+    "license": "https://opensource.org/licenses/MIT",
+    "screenshot": "https://vanszas.github.io/disk-management/screenshots/overview-dark.png",
+    "author": {"@type": "Person", "name": "Ivan Susendra", "url": "https://github.com/vanszas"},
+    "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"}
   }
   </script>
-
-  <style>
-    :root {
-      --bg: #0B0D0E;
-      --surface: #131619;
-      --surface-2: #1B2024;
-      --border: #22282E;
-      --text: #F3F6F9;
-      --muted: #94A0AD;
-      --accent: #1ED760;
-      --accent-hover: #16A34A;
-      --safe: #1ED760;
-      --warn: #FBBF24;
-      --radius: 14px;
-      --maxw: 1120px;
-    }
-
-    * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      background: radial-gradient(1200px 600px at 50% -10%, rgba(30,215,96,0.12), transparent 65%), var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    a { color: #4ADE80; text-decoration: none; }
-    a:hover { text-decoration: underline; }
-
-    .container {
-      width: min(var(--maxw), calc(100% - 32px));
-      margin: 0 auto;
-    }
-
-    header {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      backdrop-filter: blur(12px);
-      background: rgba(13, 17, 23, 0.85);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .nav {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 14px 0;
-      flex-wrap: wrap;
-    }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 1.05rem;
-      color: var(--text);
-      text-decoration: none;
-    }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 20px;
-      flex-wrap: wrap;
-      font-size: 0.92rem;
-    }
-
-    .nav-links a { color: var(--muted); }
-    .nav-links a:hover { color: var(--text); text-decoration: none; }
-
-    .hero {
-      padding: 64px 0 36px;
-      text-align: center;
-    }
-
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 5px 14px;
-      border-radius: 999px;
-      background: rgba(30,215,96,0.12);
-      border: 1px solid rgba(30,215,96,0.35);
-      color: #86EFAC;
-      font-size: 0.84rem;
-      font-weight: 500;
-      margin-bottom: 18px;
-    }
-
-    h1 {
-      margin: 0 auto 16px;
-      max-width: 820px;
-      font-size: clamp(2rem, 4.2vw, 3.25rem);
-      line-height: 1.14;
-      letter-spacing: -0.02em;
-    }
-
-    .lead {
-      margin: 0 auto 28px;
-      max-width: 680px;
-      color: var(--muted);
-      font-size: clamp(1rem, 1.5vw, 1.16rem);
-    }
-
-    .cta-row {
-      display: flex;
-      justify-content: center;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-bottom: 14px;
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 12px 22px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 0.95rem;
-      border: 1px solid var(--border);
-      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
-      cursor: pointer;
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #071A0E;
-    }
-    .btn-primary:hover {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-      color: #fff;
-      text-decoration: none;
-      transform: translateY(-1px);
-    }
-
-    .btn-secondary {
-      background: var(--surface);
-      color: var(--text);
-    }
-    .btn-secondary:hover {
-      background: var(--surface-2);
-      border-color: #1ED760;
-      text-decoration: none;
-    }
-
-    .submeta {
-      font-size: 0.84rem;
-      color: var(--muted);
-    }
-
-    /* Showcase Gallery */
-    .showcase {
-      margin: 24px 0 64px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 16px;
-      box-shadow: 0 20px 60px rgba(0,0,0,0.45);
-    }
-
-    .tabs {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-bottom: 14px;
-      justify-content: center;
-    }
-
-    .tab-btn {
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      padding: 7px 14px;
-      border-radius: 8px;
-      font-size: 0.86rem;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-
-    .tab-btn:hover { color: var(--text); border-color: #475569; }
-    .tab-btn.active {
-      background: rgba(30,215,96,0.14);
-      border-color: var(--accent);
-      color: var(--text);
-    }
-
-    .shot-frame {
-      border-radius: 10px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      background: #0A0D12;
-    }
-
-    .shot-frame img {
-      display: block;
-      width: 100%;
-      height: auto;
-    }
-
-    .shot-caption {
-      margin: 10px 4px 2px;
-      font-size: 0.88rem;
-      color: var(--muted);
-      text-align: center;
-    }
-
-    section {
-      padding: 40px 0;
-    }
-
-    .section-title {
-      font-size: clamp(1.45rem, 2.5vw, 1.95rem);
-      margin: 0 0 8px;
-      letter-spacing: -0.01em;
-    }
-
-    .section-desc {
-      color: var(--muted);
-      margin: 0 0 28px;
-      max-width: 680px;
-    }
-
-    .grid-3 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 16px;
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 20px;
-    }
-
-    .card h3 {
-      margin: 0 0 8px;
-      font-size: 1.05rem;
-    }
-
-    .card p {
-      margin: 0;
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-
-    .badge-safe { color: var(--safe); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
-    .badge-blue { color: #4ADE80; font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
-
-    .faq-list {
-      display: grid;
-      gap: 12px;
-    }
-
-    details {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 16px 20px;
-    }
-
-    summary {
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 0.98rem;
-    }
-
-    details p {
-      margin: 10px 0 0;
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-
-    pre {
-      background: #090C11;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 16px;
-      overflow-x: auto;
-      font-size: 0.88rem;
-      color: #E2E8F0;
-    }
-
-    footer {
-      margin-top: 48px;
-      border-top: 1px solid var(--border);
-      padding: 28px 0 40px;
-      color: var(--muted);
-      font-size: 0.86rem;
-    }
-
-    .footer-grid {
-      display: flex;
-      justify-content: space-between;
-      gap: 20px;
-      flex-wrap: wrap;
-    }
-
-    .footer-links {
-      display: flex;
-      gap: 16px;
-      flex-wrap: wrap;
-    }
-  </style>
 </head>
 <body>
-  <header>
-    <div class="container nav">
-      <a class="brand" href="#">
-        <img src="favicon.svg" alt="DiskManagement Icon" width="26" height="26" />
-        <span>DiskManagement</span>
-      </a>
-      <nav class="nav-links" aria-label="Primary Navigation">
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="./"><img src="favicon.svg" width="28" height="28" alt="">DiskManagement</a>
+      <nav aria-label="Main">
         <a href="#features">Features</a>
-        <a href="#safety">Safety &amp; Privacy</a>
-        <a href="#install">Build &amp; CLI</a>
-        <a href="#faq">FAQ</a>
-        <a href="https://github.com/vanszas/disk-management">GitHub</a>
+        <a href="guide/">Getting started</a>
+        <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">Changelog</a>
       </nav>
     </div>
   </header>
-
-  <main class="container">
+  <main>
     <section class="hero">
-      <div class="pill">Open Source · Native Rust · Windows 10 / 11 (x64) · MIT License</div>
-      <h1>Windows Disk Analyzer, Dev Cache Cleaner &amp; Live VRAM Monitor</h1>
-      <p class="lead">
-        Inspect where every gigabyte goes with fast multi-threaded NTFS scanning, Back/Forward folder history, safe Recycle-Bin developer &amp; AI cache cleanup, and live GPU/VRAM + RAM telemetry in one lightweight native executable.
-      </p>
-      <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/vanszas/disk-management/releases/download/v0.3.0/disk-management-v0.3.0-windows-x64.exe">
-          Download v0.3.0 for Windows (.exe)
-        </a>
-        <a class="btn btn-secondary" href="https://github.com/vanszas/disk-management">
-          View Source on GitHub
-        </a>
-      </div>
-      <div class="submeta">
-        Zero installer · Zero telemetry · MIT Licensed · SHA-256 verified on
-        <a href="https://github.com/vanszas/disk-management/releases/tag/v0.3.0">GitHub Releases</a>
-      </div>
-    </section>
-
-    <section class="showcase" aria-label="Interactive UI Preview">
-      <div class="tabs" role="tablist">
-        <button class="tab-btn active" role="tab" aria-selected="true" data-src="screenshots/overview-dark.png" data-caption="Overview Dashboard (Dark Mode): live CPU, GPU, Dedicated VRAM &amp; RAM cards, drive capacity, safe reclaimable estimate, and folder drill-down.">Overview (Dark)</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-src="screenshots/overview-progress.png" data-caption="Realistic 0–100% Loading Bars: live elapsed time, ETA, throughput (files/s), and per-item cleanup progress with instant Stop control.">Live 0–100% Progress</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-src="screenshots/disk-usage.png" data-caption="Disk Usage Explorer: Back / Forward history stack, Up / Root buttons, clickable breadcrumb trail, and instant file-type filtering.">Disk Usage &amp; History</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-src="screenshots/gpu-vram.png" data-caption="GPU, Dedicated VRAM &amp; CPU Monitor: DXGI adapter pressure, Shared GPU memory, local Ollama VRAM models, and per-process VRAM breakdown.">GPU &amp; VRAM Monitor</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-src="screenshots/cleanup-cache.png" data-caption="Safe Cache Cleanup: separates verified safe caches (uv, npm, NVIDIA DXCache, Temp) from reviewable build targets and AI weights.">Cleanup &amp; Dev Caches</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-src="screenshots/overview-light.png" data-caption="Clean Light Mode: crisp contrast across responsive wide and compact window sizes.">Overview (Light)</button>
-      </div>
-      <div class="shot-frame">
-        <img id="preview-img" src="screenshots/overview-dark.png" alt="DiskManagement Windows UI showing disk usage and live hardware telemetry" width="1280" height="740" />
-      </div>
-      <p id="preview-caption" class="shot-caption">
-        Overview Dashboard (Dark Mode): live CPU, GPU, Dedicated VRAM &amp; RAM cards, drive capacity, safe reclaimable estimate, and folder drill-down.
-      </p>
-    </section>
-
-    <section id="features">
-      <h2 class="section-title">Everything Needed to Reclaim Disk, VRAM, and RAM</h2>
-      <p class="section-desc">Built natively for Windows workflows — especially software engineering, game development, and local AI stacks.</p>
-      <div class="grid-3">
-        <article class="card">
-          <div class="badge-blue">Storage</div>
-          <h3>Squarified Treemap &amp; Keyboard Nav</h3>
-          <p>Toggle between <strong>List | Treemap</strong> views with Back/Forward breadcrumbs, theme-aware tiles, and keyboard Focus Bar shortcuts (<code>↑/↓</code>, <code>Enter</code>, <code>Backspace</code>, <code>Del</code>).</p>
-        </article>
-        <article class="card">
-          <div class="badge-safe">Safe Cleanup</div>
-          <h3>Dev Caches &amp; Opt-In Watchdog</h3>
-          <p>Detects <code>uv</code>, <code>npm</code>, <code>Cargo target</code>, <code>Gradle</code>, <code>NVIDIA DXCache</code>, <code>HuggingFace</code>, and <code>Ollama</code> caches, plus Bloat Spike alerts and an opt-in 24h safe-cache watchdog.</p>
-        </article>
-        <article class="card">
-          <div class="badge-blue">Hardware</div>
-          <h3>Tray Quick Actions &amp; I/O Sparklines</h3>
-          <p>Live DXGI VRAM, Ollama unload, 1-click <strong>Trim RAM</strong>, Top-3 heavy process peek drawers, and real-time Disk &amp; Network I/O sparklines from the tray flyout.</p>
-        </article>
-        <article class="card">
-          <div class="badge-blue">Memory</div>
-          <h3>RAM Grouping &amp; Focus Mode</h3>
-          <p>Groups multi-process apps (browsers, Electron, compilers) and trims working sets safely without closing your open work.</p>
-        </article>
-        <article class="card">
-          <div class="badge-blue">Diagnostics</div>
-          <h3>Explorer <code>--scan</code>, Duplicates &amp; Locksmith</h3>
-          <p>HKCU right-click Explorer integration (<code>--scan &lt;path&gt;</code>), SHA-256 duplicate cleanup, daily growth history, WSL2 tools, and Windows Restart Manager lock checks.</p>
-        </article>
-        <article class="card">
-          <div class="badge-blue">Automation</div>
-          <h3>Built-in MCP Server (<code>--mcp</code>)</h3>
-          <p>Run <code>disk-management.exe --mcp</code> over stdio to expose disk and resource diagnostics directly to local AI assistants.</p>
-        </article>
+      <div class="wrap hero-grid">
+        <div>
+          <h1>See what’s filling your Windows drive.</h1>
+          <p class="lead">DiskManagement is a free Windows disk space analyzer. Find large files, trace folder growth, and review what you can clean.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download for Windows</a>
+            <a class="button" href="guide/">Read the guide</a>
+          </div>
+          <p class="meta">Windows 10 &amp; 11 · Portable x64 executable · MIT licensed</p>
+        </div>
+        <figure>
+          <a href="screenshots/overview-dark.png">
+            <img src="screenshots/overview-dark.png" alt="DiskManagement overview with free disk space, growth history, and folders sorted by size" width="1280" height="740" fetchpriority="high">
+          </a>
+          <figcaption>Overview with sample data. Select the screenshot to view it at full size.</figcaption>
+        </figure>
       </div>
     </section>
-
-    <section id="safety">
-      <h2 class="section-title">Safety, Privacy &amp; Clear Licensing</h2>
-      <p class="section-desc">Designed to be transparent, reversible, and legally straightforward for both personal and commercial workstations.</p>
-      <div class="grid-3">
-        <article class="card">
-          <h3>Recycle Bin by Default</h3>
-          <p>Cleanup operations send files to the Windows Recycle Bin instead of bypassing recovery, and OS/boot folders are protected against deletion.</p>
-        </article>
-        <article class="card">
-          <h3>Zero Outbound Telemetry</h3>
-          <p>100% offline processing. The only network call is an optional local query to <code>127.0.0.1:11434</code> when checking local Ollama VRAM models.</p>
-        </article>
-        <article class="card">
-          <h3>MIT License &amp; Original Icons</h3>
-          <p>Licensed under the permissive <strong>MIT License</strong>. All icons are 100% original procedural graphics; crate &amp; font attributions live in <code>THIRD_PARTY_LICENSES.md</code>.</p>
-        </article>
+    <section class="section" id="features">
+      <div class="wrap feature-grid">
+        <div class="copy">
+          <h2>Find the folders that use the most space</h2>
+          <p>Scan one drive or folder, sort by size, and drill down from a file list or treemap. Compare saved scans to see which files grew over the day, week, or month.</p>
+          <a href="guide/#find-large-files">How to find large files and folders</a>
+        </div>
+        <figure>
+          <a href="screenshots/disk-usage.png">
+            <img src="screenshots/disk-usage.png" alt="Disk Usage file list with folder sizes, navigation controls, and file type filters" width="1280" height="740" loading="lazy" decoding="async">
+          </a>
+        </figure>
       </div>
     </section>
-
-    <section id="install">
-      <h2 class="section-title">Build from Source in Seconds</h2>
-      <p class="section-desc">Verify every line of Rust code locally with Cargo and the Windows 10/11 SDK.</p>
-      <pre><code>git clone https://github.com/vanszas/disk-management.git
-cd disk-management
-cargo test
-cargo build --release
-.\target\release\disk-management.exe</code></pre>
+    <section class="section">
+      <div class="wrap feature-grid">
+        <figure>
+          <a href="screenshots/cleanup-cache.png">
+            <img src="screenshots/cleanup-cache.png" alt="Cleanup and Cache page showing cache sizes and which locations are selected for review" width="1280" height="740" loading="lazy" decoding="async">
+          </a>
+        </figure>
+        <div class="copy">
+          <h2>Review caches before clearing them</h2>
+          <p>See which locations use space and choose what to review. DiskManagement distinguishes temporary caches from build artifacts and AI model files that can take time to download or rebuild.</p>
+          <a href="guide/#cleanup">How to review cache cleanup</a>
+        </div>
+      </div>
     </section>
-
-    <section id="faq">
-      <h2 class="section-title">Frequently Asked Questions</h2>
-      <div class="faq-list">
-        <details>
-          <summary>Why build a new disk analyzer alongside WizTree or WinDirStat?</summary>
-          <p>DiskManagement combines fast storage drilling and Back/Forward history with modern developer realities: shader caches, <code>node_modules</code>, <code>uv</code>/<code>Cargo</code> build bloat, local LLM weights, and live GPU/VRAM + RAM monitoring in one open-source MIT binary.</p>
-        </details>
-        <details>
-          <summary>Does DiskManagement require Administrator rights?</summary>
-          <p>No. Standard scans, Disk Usage browsing, user-level dev cache cleanup, and DXGI GPU/VRAM telemetry run without elevation. Certain locked system paths or optional WSL/admin tools note when elevation is needed.</p>
-        </details>
-        <details>
-          <summary>Are third-party icon packs or GPL dependencies bundled?</summary>
-          <p>No. The database logo and all sidebar glyphs are original procedural code written in Rust (<code>src/ui/icons.rs</code>), and all Windows dependencies &amp; bundled UI fonts are documented transparently in <a href="https://github.com/vanszas/disk-management/blob/main/THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.</p>
-        </details>
-        <details>
-          <summary>How can I verify the integrity of the downloaded executable?</summary>
-          <p>Every GitHub release includes a matching <code>SHA256SUMS.txt</code> file so you can check the binary hash using PowerShell's <code>Get-FileHash</code> before running it.</p>
-        </details>
+    <section class="section">
+      <div class="wrap copy">
+        <h2>Monitor hardware while you work</h2>
+        <p>Check live CPU load, system memory, GPU activity, and dedicated VRAM. The optional tray monitor can show daily summaries and warn when memory or disk space runs low.</p>
+        <div class="split">
+          <article><h3>Find duplicate files</h3><p>Compare files by SHA-256 and review duplicate groups before removing anything.</p></article>
+          <article><h3>Identify locked files</h3><p>Check which Windows processes are holding a file or folder open.</p></article>
+        </div>
+      </div>
+    </section>
+    <section class="section">
+      <div class="wrap copy">
+        <h2>Common questions</h2>
+        <details><summary>Does DiskManagement need an installer?</summary><p>No. Download the Windows x64 executable from GitHub Releases and run it. Standard scans of accessible folders work as a regular Windows user.</p></details>
+        <details><summary>Does it upload my scan results?</summary><p>Disk scans and reports stay on your computer. The updater contacts GitHub for releases. Ollama monitoring queries the locally running Ollama service.</p></details>
+        <details><summary>Where can I read what changed?</summary><p>Read the <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">DiskManagement changelog</a> or the notes for your version on GitHub Releases.</p></details>
       </div>
     </section>
   </main>
-
   <footer>
-    <div class="container footer-grid">
-      <div>
-        <strong>DiskManagement</strong> · MIT License · Copyright &copy; 2026 Ivan Susendra (vanszas). Provided "AS IS" without warranty. Third-party product names belong to their respective owners.
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/vanszas/disk-management/blob/main/LICENSE">MIT License</a>
-        <a href="https://github.com/vanszas/disk-management/blob/main/THIRD_PARTY_LICENSES.md">Third-Party Licenses</a>
-        <a href="https://github.com/vanszas/disk-management/blob/main/SECURITY.md">Security</a>
-        <a href="https://github.com/vanszas/disk-management/releases">Releases</a>
-      </div>
+    <div class="wrap footer">
+      <span>DiskManagement · Ivan Susendra (vanszas)</span>
+      <a href="https://github.com/vanszas/disk-management">Source on GitHub</a>
+      <a href="https://github.com/vanszas/disk-management/blob/main/LICENSE">MIT License</a>
+      <a href="https://github.com/vanszas/disk-management/issues">Report an issue</a>
     </div>
   </footer>
-
-  <script>
-    (function () {
-      var img = document.getElementById('preview-img');
-      var cap = document.getElementById('preview-caption');
-      var btns = document.querySelectorAll('.tab-btn');
-      btns.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          btns.forEach(function (b) {
-            b.classList.remove('active');
-            b.setAttribute('aria-selected', 'false');
-          });
-          btn.classList.add('active');
-          btn.setAttribute('aria-selected', 'true');
-          img.src = btn.getAttribute('data-src');
-          img.alt = btn.textContent.trim() + ' — DiskManagement Screenshot';
-          cap.textContent = btn.getAttribute('data-caption');
-        });
-      });
-    })();
-  </script>
 </body>
 </html>
