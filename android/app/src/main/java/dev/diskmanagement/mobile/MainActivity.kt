@@ -294,6 +294,48 @@ class MainActivity : ComponentActivity() {
         }
 
         var deleting by remember { mutableStateOf(false) }
+
+        fun applyInMemoryDeletion(deletedIds: Set<String>) {
+            if (deletedIds.isEmpty()) return
+            val currentScan = scan ?: return
+            val pruned = pruneDeletedFromScan(currentScan, deletedIds)
+
+            var cur = folder.coerceIn(0, currentScan.entries.lastIndex)
+            var nextFolder = pruned.indexMap[cur]
+            while (nextFolder < 0 && cur > 0) {
+                cur = currentScan.entries[cur].parent
+                nextFolder = if (cur in pruned.indexMap.indices) pruned.indexMap[cur] else 0
+            }
+            folder = nextFolder.coerceAtLeast(0)
+
+            val mappedStack = backStack.mapNotNull { oldIdx ->
+                pruned.indexMap.getOrNull(oldIdx)?.takeIf { it >= 0 && it != folder }
+            }.distinct()
+            backStack.clear()
+            backStack.addAll(mappedStack)
+
+            scan = pruned.scan
+            cleanupCategories = if (activeSourceIsFull) {
+                LocalStorageScanner(activeRootDir()).scanCleanupTargets(pruned.scan)
+            } else {
+                cleanupCategories.mapNotNull { cat ->
+                    val kept = cat.items.filterNot { it.id in deletedIds }
+                    if (kept.isEmpty()) null else cat.copy(items = kept)
+                }
+            }
+            duplicateGroups = duplicateGroups?.mapNotNull { grp ->
+                val kept = grp.filterNot { it.id in deletedIds }
+                if (kept.size >= 2) kept else null
+            }
+            similarGroups = similarGroups?.mapNotNull { grp ->
+                val kept = grp.files.filterNot { it.id in deletedIds }
+                if (kept.size >= 2) {
+                    val sorted = kept.sortedByDescending { it.total }
+                    SimilarPhotoGroup(sorted, sorted.drop(1).sumOf { it.total })
+                } else null
+            }
+        }
+
         fun deleteEntryAndRefresh(entry: Entry): Boolean {
             if (deleting || busy || duplicateBusy || duplicateGroups.orEmpty().any { group -> group.any { it.id == entry.id } }) {
                 scanStatus = "Review this file in Duplicates or wait for the current operation."
@@ -303,10 +345,9 @@ class MainActivity : ComponentActivity() {
             val ok = scanner.deleteEntry(entry)
             if (ok) {
                 history = historyStore.append("Deleted ${entry.name}", 1, entry.total)
+                applyInMemoryDeletion(setOf(entry.id))
                 refreshDeviceState()
-                if (activeSourceIsFull && hasAllFilesAccess && !busy) {
-                    startFullScan()
-                }
+                scanStatus = "Deleted ${entry.name} (${fmtBytes(entry.total)})"
             }
             return ok
         }
@@ -319,8 +360,8 @@ class MainActivity : ComponentActivity() {
             deleting = true
             scope.launch {
                 val scanner = LocalStorageScanner(activeRootDir())
-                val (deletedCount, freedBytes) = withContext(Dispatchers.IO) {
-                    var cnt = 0
+                val (deletedIds, freedBytes) = withContext(Dispatchers.IO) {
+                    val removedIds = hashSetOf<String>()
                     var bytes = 0L
                     requested.forEach { item ->
                         val group = groups.find { group -> group.any { it.id == item.id } }
@@ -328,22 +369,19 @@ class MainActivity : ComponentActivity() {
                             keeper.id !in selectedIds && scanner.stillMatches(item, keeper)
                         }
                         if (canDelete && scanner.deleteEntry(item)) {
-                            cnt++
+                            removedIds += item.id
                             bytes += item.total
                         }
                     }
-                    cnt to bytes
+                    removedIds.toSet() to bytes
                 }
-                if (deletedCount > 0) {
-                    history = historyStore.append(actionLabel, deletedCount, freedBytes)
+                if (deletedIds.isNotEmpty()) {
+                    history = historyStore.append(actionLabel, deletedIds.size, freedBytes)
+                    applyInMemoryDeletion(deletedIds)
                 }
-                duplicateGroups = null
                 deleting = false
                 refreshDeviceState()
-                val removalStatus = "Removed $deletedCount items (${fmtBytes(freedBytes)}). Skipped ${requested.size - deletedCount}."
-                if (activeSourceIsFull && hasAllFilesAccess) {
-                    startFullScan()
-                }
+                val removalStatus = "Removed ${deletedIds.size} items (${fmtBytes(freedBytes)}). Skipped ${requested.size - deletedIds.size}."
                 scanStatus = removalStatus
                 duplicateStatus = removalStatus
             }
@@ -515,11 +553,9 @@ class MainActivity : ComponentActivity() {
             pendingTrashEntry = null
             if (res.resultCode == Activity.RESULT_OK && trashed != null) {
                 history = historyStore.append("Moved ${trashed.name} to Trash", 1, trashed.total)
+                applyInMemoryDeletion(setOf(trashed.id))
                 refreshDeviceState()
                 scanStatus = "Moved ${trashed.name} to 30-day Trash."
-                if (activeSourceIsFull && hasAllFilesAccess && !busy) {
-                    startFullScan()
-                }
             }
         }
 

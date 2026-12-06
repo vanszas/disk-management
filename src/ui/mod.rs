@@ -1043,6 +1043,7 @@ impl DiskApp {
                     }
 
                     if let Some(ref fpath) = removed_file {
+                        self.usage_view.prune_deleted_path(fpath);
                         for grp in &mut self.duplicates_groups {
                             grp.files.retain(|f| f.path != *fpath);
                             grp.wasted_bytes = grp
@@ -1071,6 +1072,7 @@ impl DiskApp {
                     }
 
                     if let Some(ref dpath) = removed_folder {
+                        self.usage_view.prune_deleted_path(dpath);
                         for (_, drilled) in &mut self.drill_stack {
                             drilled.retain(|f| f.path != *dpath);
                         }

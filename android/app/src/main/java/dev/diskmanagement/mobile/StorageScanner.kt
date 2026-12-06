@@ -515,6 +515,45 @@ internal class LocalStorageScanner(private val rootDir: File) {
     }
 }
 
+internal data class PrunedScan(val scan: Scan, val indexMap: IntArray)
+
+internal fun pruneDeletedFromScan(current: Scan, deletedIds: Set<String>): PrunedScan {
+    val entries = current.entries
+    val indexMap = IntArray(entries.size) { -1 }
+    if (entries.isEmpty()) return PrunedScan(current, indexMap)
+
+    val removed = BooleanArray(entries.size)
+    for (i in 1 until entries.size) {
+        val e = entries[i]
+        val parentIdx = e.parent
+        val parentRemoved = parentIdx !in entries.indices || (parentIdx > 0 && removed[parentIdx])
+        if (parentRemoved || e.id in deletedIds) {
+            removed[i] = true
+        }
+    }
+
+    val newEntries = ArrayList<Entry>(entries.size)
+    entries.forEachIndexed { oldIdx, old ->
+        if (oldIdx == 0 || !removed[oldIdx]) {
+            val newIdx = newEntries.size
+            indexMap[oldIdx] = newIdx
+            val mappedParent = if (oldIdx == 0) -1 else indexMap[old.parent].coerceAtLeast(0)
+            newEntries += old.copy(
+                parent = mappedParent,
+                total = if (old.folder) 0L else (old.size ?: 0L)
+            )
+        }
+    }
+
+    for (i in newEntries.lastIndex downTo 1) {
+        val child = newEntries[i]
+        val parent = newEntries[child.parent]
+        parent.total += minOf(Long.MAX_VALUE - parent.total, child.total)
+    }
+
+    return PrunedScan(Scan(newEntries, current.partial, current.unknownSizes), indexMap)
+}
+
 internal fun List<SnapshotRecord>.inGrowthRange(days: Int, today: java.time.LocalDate = java.time.LocalDate.now()): List<SnapshotRecord> {
     val first = today.minusDays((days - 1).toLong()).toString()
     return filter { it.dateIso >= first && it.dateIso <= today.toString() }.sortedBy { it.dateIso }

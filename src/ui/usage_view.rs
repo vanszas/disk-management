@@ -149,6 +149,24 @@ impl UsageView {
         self.pending.is_some() || self.recycle_pending.is_some()
     }
 
+    pub fn prune_deleted_path(&mut self, removed_path: &Path) {
+        if let Some(ref mut dataset) = self.data {
+            let shared = Arc::make_mut(dataset);
+            shared
+                .2
+                .files
+                .retain(|p, _| p != removed_path && !p.starts_with(removed_path));
+        }
+        if let Some(ref mut usage) = self.result {
+            usage
+                .rows
+                .retain(|(p, _, _)| p != removed_path && !p.starts_with(removed_path));
+            usage.matches = usage.rows.len();
+            usage.bytes = usage.rows.iter().map(|(_, b, _)| *b).sum();
+            self.focused_row = clamp_focus_index(self.focused_row, usage.rows.len());
+        }
+    }
+
     fn request(&mut self, ui: &egui::Ui) {
         let Some((root, fast)) = self.scope.clone() else {
             return;
@@ -233,11 +251,8 @@ impl UsageView {
                     self.recycle_pending = None;
                     let removed = removed_file.or(removed_folder);
                     let ok = freed_bytes > 0 || removed.is_some();
-                    if let (Some(removed_path), Some(usage)) = (removed, self.result.as_mut()) {
-                        usage.rows.retain(|(p, _, _)| p != &removed_path && !p.starts_with(&removed_path));
-                        usage.matches = usage.rows.len();
-                        usage.bytes = usage.rows.iter().map(|(_, b, _)| *b).sum();
-                        self.focused_row = clamp_focus_index(self.focused_row, usage.rows.len());
+                    if let Some(removed_path) = removed {
+                        self.prune_deleted_path(&removed_path);
                     }
                     self.recycle_status = Some((message, ok));
                 }
