@@ -197,6 +197,120 @@ fn curl_user_agent() -> String {
     format!("DiskManagement/{CURRENT_VERSION} (https://github.com/vanszas/disk-management)")
 }
 
+pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let (_, after) = url.split_once("/releases/tag/")?;
+    let tag = after
+        .split(['?', '#', '/'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_owned())
+    }
+}
+
+pub fn parse_head_content_length(headers: &str) -> (bool, u64) {
+    let mut last_ok = false;
+    let mut last_len = 0u64;
+    for raw in headers.lines() {
+        let line = raw.trim();
+        if line.starts_with("HTTP/") {
+            last_ok = line.split_whitespace().nth(1) == Some("200");
+        } else if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+            && let Ok(n) = v.trim().parse::<u64>()
+        {
+            last_len = n;
+        }
+    }
+    (last_ok, last_len)
+}
+
+pub fn fetch_latest_via_web_redirect(current_version: &str) -> Result<ReleaseInfo, String> {
+    let ua = curl_user_agent();
+    let latest_url = format!("{GITHUB_RELEASES_URL}/latest");
+    let out = Command::new("curl.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-sSI",
+            "-L",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "20",
+            "-o",
+            "NUL",
+            "-w",
+            "%{url_effective}",
+            "-H",
+            &format!("User-Agent: {ua}"),
+            &latest_url,
+        ])
+        .output()
+        .map_err(|e| format!("Could not invoke curl.exe: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("Release lookup failed (curl exit {:?})", out.status.code())
+        } else {
+            err
+        });
+    }
+    let effective = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let tag = extract_tag_from_release_url(&effective)
+        .ok_or_else(|| "Could not determine latest tag from GitHub release redirect.".to_owned())?;
+    let version = tag.trim_start_matches(['v', 'V']).to_owned();
+
+    let asset_name = format!("disk-management-{tag}-windows-x64.exe");
+    let candidate_url = format!("{GITHUB_RELEASES_URL}/download/{tag}/{asset_name}");
+    let candidate_sums = format!("{GITHUB_RELEASES_URL}/download/{tag}/SHA256SUMS.txt");
+
+    let head_out = Command::new("curl.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-sSI",
+            "-L",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "20",
+            "-H",
+            &format!("User-Agent: {ua}"),
+            &candidate_url,
+        ])
+        .output()
+        .ok();
+    let (ok_asset, size) = head_out
+        .as_ref()
+        .filter(|o| o.status.success())
+        .map(|o| parse_head_content_length(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or((false, 0));
+
+    let (resolved_name, resolved_url, resolved_size) =
+        if ok_asset && is_trusted_download_url(&candidate_url) {
+            (Some(asset_name), Some(candidate_url), size)
+        } else {
+            (None, None, 0)
+        };
+    let sums_url = is_trusted_download_url(&candidate_sums).then_some(candidate_sums);
+
+    Ok(ReleaseInfo {
+        is_newer: is_newer_version(current_version, &version),
+        name: format!("DiskManagement {tag}"),
+        tag,
+        html_url: effective,
+        body: String::new(),
+        published_at: String::new(),
+        asset_name: resolved_name,
+        asset_url: resolved_url,
+        asset_size: resolved_size,
+        asset_sha256: None,
+        sums_url,
+    })
+}
+
 pub fn spawn_check(tx: Sender<UpdateEvent>, ctx: egui::Context) {
     std::thread::spawn(move || {
         let ua = curl_user_agent();
@@ -215,7 +329,7 @@ pub fn spawn_check(tx: Sender<UpdateEvent>, ctx: egui::Context) {
                 GITHUB_LATEST_API,
             ])
             .output();
-        let res = match output {
+        let api_res = match output {
             Ok(out) if out.status.success() => parse_latest_release(&out.stdout, CURRENT_VERSION),
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -226,6 +340,10 @@ pub fn spawn_check(tx: Sender<UpdateEvent>, ctx: egui::Context) {
                 }
             }
             Err(e) => Err(format!("Could not invoke curl.exe: {e}")),
+        };
+        let res = match api_res {
+            Ok(info) => Ok(info),
+            Err(_) => fetch_latest_via_web_redirect(CURRENT_VERSION),
         };
         let _ = tx.send(UpdateEvent::CheckDone(res));
         ctx.request_repaint();
@@ -557,5 +675,24 @@ mod tests {
         assert!(!is_trusted_download_url(
             "https://evil.example.com/vanszas/disk-management/app.exe"
         ));
+    }
+
+    #[test]
+    fn extracts_tag_and_parses_head_content_length() {
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/vanszas/disk-management/releases/tag/v0.3.2"),
+            Some("v0.3.2".into())
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/vanszas/disk-management/releases/tag/v0.3.2/?foo=1"),
+            Some("v0.3.2".into())
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/vanszas/disk-management/releases"),
+            None
+        );
+
+        let headers = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 18937856\r\n";
+        assert_eq!(parse_head_content_length(headers), (true, 18_937_856));
     }
 }

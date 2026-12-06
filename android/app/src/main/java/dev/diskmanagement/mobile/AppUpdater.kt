@@ -94,67 +94,127 @@ private fun openHttpConnection(urlStr: String, userAgent: String): HttpURLConnec
         setRequestProperty("User-Agent", userAgent)
     }
 
-internal fun fetchLatestAndroidRelease(currentVersion: String): Result<AndroidReleaseInfo> = runCatching {
-    val conn = openHttpConnection(
-        "https://api.github.com/repos/vanszas/disk-management/releases/latest",
-        "DiskManagement-Android/$currentVersion"
-    ).apply {
-        setRequestProperty("Accept", "application/vnd.github+json")
-    }
-    val body = try {
-        val code = conn.responseCode
-        if (code !in 200..299) error("GitHub API returned HTTP $code")
-        conn.inputStream.bufferedReader().use { it.readText() }
-    } finally {
-        conn.disconnect()
-    }
+internal fun extractTagFromReleaseUrl(url: String): String? {
+    val idx = url.indexOf("/releases/tag/")
+    if (idx < 0) return null
+    val raw = url.substring(idx + "/releases/tag/".length)
+    val end = raw.indexOfAny(charArrayOf('?', '#', '/'))
+    val tag = (if (end >= 0) raw.substring(0, end) else raw).trim()
+    return tag.takeIf { it.isNotEmpty() }
+}
 
-    val json = JSONObject(body)
-    val tag = json.optString("tag_name").ifBlank { error("Release missing tag_name") }
-    val name = json.optString("name").ifBlank { tag }
-    val htmlUrl = json.optString("html_url").ifBlank { "https://github.com/vanszas/disk-management/releases/latest" }
-    val notes = json.optString("body")
-    val publishedAt = json.optString("published_at").take(10)
-
-    var apkName: String? = null
-    var apkUrl: String? = null
-    var apkSize = 0L
-    var androidSumsUrl: String? = null
-    var genericSumsUrl: String? = null
-
-    val assets = json.optJSONArray("assets")
-    if (assets != null) {
-        for (i in 0 until assets.length()) {
-            val a = assets.getJSONObject(i)
-            val aName = a.optString("name")
-            val aUrl = a.optString("browser_download_url")
-            val lower = aName.lowercase(Locale.US)
-            if (lower.endsWith(".apk")) {
-                if (apkName == null || lower.contains("android")) {
-                    apkName = aName
-                    apkUrl = aUrl
-                    apkSize = a.optLong("size", 0L)
-                }
-            } else if (lower == "sha256sums-android.txt") {
-                androidSumsUrl = aUrl
-            } else if (lower == "sha256sums.txt") {
-                genericSumsUrl = aUrl
-            }
+private fun probeRedirectUrl(startUrl: String, userAgent: String): Pair<String, Long> {
+    var current = startUrl
+    for (hop in 0 until 6) {
+        val conn = openHttpConnection(current, userAgent).apply {
+            requestMethod = "HEAD"
+            instanceFollowRedirects = false
         }
+        val (code, location, len) = try {
+            Triple(conn.responseCode, conn.getHeaderField("Location"), conn.contentLengthLong)
+        } finally {
+            conn.disconnect()
+        }
+        if (code in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()) {
+            current = URL(URL(current), location).toString()
+            continue
+        }
+        return if (code in 200..299) current to len.coerceAtLeast(0L) else "" to -1L
     }
+    return "" to -1L
+}
 
-    AndroidReleaseInfo(
+private fun fetchLatestViaWebRedirect(currentVersion: String): AndroidReleaseInfo {
+    val ua = "DiskManagement-Android/$currentVersion"
+    val (resolvedUrl, _) = probeRedirectUrl("https://github.com/vanszas/disk-management/releases/latest", ua)
+    val tag = extractTagFromReleaseUrl(resolvedUrl)
+        ?: error("Unable to resolve latest release tag from GitHub.")
+    val apkName = "disk-management-$tag-android.apk"
+    val candidateApkUrl = "https://github.com/vanszas/disk-management/releases/download/$tag/$apkName"
+    val candidateSumsUrl = "https://github.com/vanszas/disk-management/releases/download/$tag/SHA256SUMS-android.txt"
+
+    val (finalUrl, assetSize) = probeRedirectUrl(candidateApkUrl, ua)
+    val hasAsset = finalUrl.isNotEmpty() && isTrustedDownloadUrl(candidateApkUrl)
+
+    return AndroidReleaseInfo(
         tag = tag,
-        name = name,
-        htmlUrl = htmlUrl,
-        body = notes,
-        publishedAt = publishedAt,
-        apkName = apkName,
-        apkUrl = apkUrl,
-        apkSize = apkSize,
-        sumsUrl = androidSumsUrl ?: genericSumsUrl,
+        name = "DiskManagement $tag",
+        htmlUrl = resolvedUrl,
+        body = "",
+        publishedAt = "",
+        apkName = if (hasAsset) apkName else null,
+        apkUrl = if (hasAsset) candidateApkUrl else null,
+        apkSize = if (hasAsset && assetSize > 0L) assetSize else 0L,
+        sumsUrl = if (isTrustedDownloadUrl(candidateSumsUrl)) candidateSumsUrl else null,
         isNewer = isNewerVersion(currentVersion, tag)
     )
+}
+
+internal fun fetchLatestAndroidRelease(currentVersion: String): Result<AndroidReleaseInfo> = runCatching {
+    val apiAttempt = runCatching {
+        val conn = openHttpConnection(
+            "https://api.github.com/repos/vanszas/disk-management/releases/latest",
+            "DiskManagement-Android/$currentVersion"
+        ).apply {
+            setRequestProperty("Accept", "application/vnd.github+json")
+        }
+        val body = try {
+            val code = conn.responseCode
+            if (code !in 200..299) error("GitHub API returned HTTP $code")
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+
+        val json = JSONObject(body)
+        val tag = json.optString("tag_name").ifBlank { error("Release missing tag_name") }
+        val name = json.optString("name").ifBlank { tag }
+        val htmlUrl = json.optString("html_url").ifBlank { "https://github.com/vanszas/disk-management/releases/latest" }
+        val notes = json.optString("body")
+        val publishedAt = json.optString("published_at").take(10)
+
+        var apkName: String? = null
+        var apkUrl: String? = null
+        var apkSize = 0L
+        var androidSumsUrl: String? = null
+        var genericSumsUrl: String? = null
+
+        val assets = json.optJSONArray("assets")
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                val aName = a.optString("name")
+                val aUrl = a.optString("browser_download_url")
+                val lower = aName.lowercase(Locale.US)
+                if (lower.endsWith(".apk")) {
+                    if (apkName == null || lower.contains("android")) {
+                        apkName = aName
+                        apkUrl = aUrl
+                        apkSize = a.optLong("size", 0L)
+                    }
+                } else if (lower == "sha256sums-android.txt") {
+                    androidSumsUrl = aUrl
+                } else if (lower == "sha256sums.txt") {
+                    genericSumsUrl = aUrl
+                }
+            }
+        }
+
+        AndroidReleaseInfo(
+            tag = tag,
+            name = name,
+            htmlUrl = htmlUrl,
+            body = notes,
+            publishedAt = publishedAt,
+            apkName = apkName,
+            apkUrl = apkUrl,
+            apkSize = apkSize,
+            sumsUrl = androidSumsUrl ?: genericSumsUrl,
+            isNewer = isNewerVersion(currentVersion, tag)
+        )
+    }
+
+    apiAttempt.getOrElse { fetchLatestViaWebRedirect(currentVersion) }
 }
 
 internal suspend fun downloadAndVerifyApk(
