@@ -3,6 +3,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static FOCUS_BAR_ENABLED: AtomicBool = AtomicBool::new(true);
+static SPOTLIGHT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn is_spotlight_active() -> bool {
+    SPOTLIGHT_ACTIVE.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn set_spotlight_active(active: bool) {
+    SPOTLIGHT_ACTIVE.store(active, Ordering::Relaxed);
+}
 
 #[inline]
 pub fn focus_bar_enabled() -> bool {
@@ -799,12 +810,16 @@ pub fn animated_focus_row(
     add_contents: impl FnOnce(&mut egui::Ui, f32),
 ) -> (egui::Response, bool) {
     let prev_rect = ui.ctx().data_mut(|d| d.get_temp::<Rect>(row_id));
+    let allow_hover = !is_spotlight_active();
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     let hovered = force_hover
-        || prev_rect.is_some_and(|r| pointer_pos.is_some_and(|p| r.intersect(ui.clip_rect()).contains(p)));
+        || (allow_hover
+            && prev_rect.is_some_and(|r| pointer_pos.is_some_and(|p| r.intersect(ui.clip_rect()).contains(p))));
     let focus_on = focus_bar_enabled();
     let t = if force_hover {
         1.0
+    } else if !allow_hover {
+        0.0
     } else {
         ui.ctx()
             .animate_bool_with_time(row_id.with("focus_t"), hovered, 0.14)

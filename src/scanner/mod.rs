@@ -1,3 +1,4 @@
+pub mod advanced;
 pub mod apps;
 pub mod drives;
 pub mod duplicates;

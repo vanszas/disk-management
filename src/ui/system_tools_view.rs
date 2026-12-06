@@ -1,6 +1,7 @@
 use crate::actions::{open_in_explorer, pick_file_dialog, pick_folder_dialog};
 use crate::models::format_bytes;
 use crate::scanner::{
+    advanced::{self, StaleArtifact, SystemSpaceItem},
     locksmith::{self, LockingProcess},
     ram::terminate_process_safe,
     wsl::{self, VhdxDisk},
@@ -32,6 +33,16 @@ pub struct SystemToolsView {
     pending_compact: Option<PathBuf>,
     vhdx_rx: Option<Receiver<Vec<VhdxDisk>>>,
     compact_rx: Option<Receiver<(PathBuf, Result<(u64, u64), String>)>>,
+
+    stale_days: u64,
+    stale_busy: bool,
+    stale_artifacts: Vec<StaleArtifact>,
+    stale_status: Option<String>,
+    pending_recycle_artifact: Option<PathBuf>,
+    stale_rx: Option<Receiver<Vec<StaleArtifact>>>,
+
+    sys_space: Vec<SystemSpaceItem>,
+    sys_space_loaded: bool,
 }
 
 impl Default for SystemToolsView {
@@ -53,6 +64,14 @@ impl Default for SystemToolsView {
             pending_compact: None,
             vhdx_rx: None,
             compact_rx: None,
+            stale_days: 30,
+            stale_busy: false,
+            stale_artifacts: Vec::new(),
+            stale_status: None,
+            pending_recycle_artifact: None,
+            stale_rx: None,
+            sys_space: Vec::new(),
+            sys_space_loaded: false,
         }
     }
 }
@@ -151,6 +170,19 @@ impl SystemToolsView {
                 }
                 self.start_vhdx_scan(ctx);
             }
+        }
+        if let Some(ref rx) = self.stale_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.stale_rx = None;
+            self.stale_busy = false;
+            let total: u64 = list.iter().map(|a| a.size_bytes).sum();
+            self.stale_status = Some(format!(
+                "Found {} stale dev folders ({})",
+                list.len(),
+                format_bytes(total)
+            ));
+            self.stale_artifacts = list;
         }
     }
 
@@ -451,6 +483,127 @@ impl SystemToolsView {
                                 );
                             });
                         }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 3: Stale Dev Project Artifacts
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Stale Dev Project Artifacts (node_modules, target, .venv, UE Intermediate)")
+                                .size(13.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                    });
+                    ui.label(
+                        RichText::new("Find heavy build/dependency folders in inactive projects that can be rebuilt cleanly anytime.")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Inactive:").size(11.5).color(text_dim()));
+                        for d in [14u64, 30, 60, 90] {
+                            ui.selectable_value(&mut self.stale_days, d, format!("{d}d+"));
+                        }
+                        let btn_lbl = if self.stale_busy { "Scanning Workspace..." } else { "Scan User Profile" };
+                        if ui.add_enabled(!self.stale_busy, egui::Button::new(btn_lbl).small()).clicked() {
+                            let mut roots = Vec::new();
+                            if let Some(up) = std::env::var_os("USERPROFILE") {
+                                roots.push(PathBuf::from(up));
+                            }
+                            let ai_root = PathBuf::from(r"C:\AI");
+                            if ai_root.exists() {
+                                roots.push(ai_root);
+                            }
+                            let min_days = self.stale_days;
+                            let (tx, rx) = mpsc::channel();
+                            self.stale_rx = Some(rx);
+                            self.stale_busy = true;
+                            self.pending_recycle_artifact = None;
+                            let ctx_c = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(advanced::scan_stale_dev_artifacts(&roots, min_days));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    });
+                    if let Some(ref s) = self.stale_status {
+                        ui.label(RichText::new(s).size(11.5).color(status_safe()));
+                    }
+                    let mut removed_path: Option<PathBuf> = None;
+                    for art in self.stale_artifacts.clone() {
+                        ui.push_id(&art.path, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&art.project).strong().color(text_primary()));
+                                ui.label(RichText::new(art.kind).size(11.0).color(status_warn()));
+                                ui.label(RichText::new(format!("{} · {}d old", format_bytes(art.size_bytes), art.days_stale)).monospace().size(11.5).color(text_muted()));
+                                if self.pending_recycle_artifact.as_ref() == Some(&art.path) {
+                                    if ui.small_button("Confirm Recycle").clicked() {
+                                        if trash::delete(&art.path).is_ok() {
+                                            removed_path = Some(art.path.clone());
+                                            self.stale_status = Some(format!("Moved {} to Recycle Bin.", art.path.display()));
+                                        }
+                                        self.pending_recycle_artifact = None;
+                                    }
+                                    if ui.small_button("Cancel").clicked() {
+                                        self.pending_recycle_artifact = None;
+                                    }
+                                } else if ui.small_button("Recycle").clicked() {
+                                    self.pending_recycle_artifact = Some(art.path.clone());
+                                }
+                                if ui.small_button("Open").clicked() {
+                                    open_in_explorer(&art.path);
+                                }
+                            });
+                            ui.label(RichText::new(art.path.display().to_string()).size(10.5).monospace().color(text_dim()));
+                        });
+                    }
+                    if let Some(rp) = removed_path {
+                        self.stale_artifacts.retain(|a| a.path != rp);
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 4: Hidden System Space Breakdown
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Hidden Windows System Space (C:\\)")
+                                .size(13.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        if ui.small_button(if self.sys_space_loaded { "Refresh" } else { "Inspect C:\\" }).clicked() {
+                            self.sys_space = advanced::inspect_hidden_system_space("C");
+                            self.sys_space_loaded = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Explains missing disk space used by hiberfil.sys, pagefile.sys, WinSxS, and Shadow Copies.")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    for item in &self.sys_space {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(item.name).strong().color(text_primary()));
+                            match item.bytes {
+                                Some(b) => {
+                                    ui.label(RichText::new(format_bytes(b)).monospace().color(status_safe()));
+                                }
+                                None => {
+                                    ui.label(RichText::new("Requires Admin / N/A").size(11.0).color(status_warn()));
+                                }
+                            }
+                            ui.label(RichText::new(item.note).size(11.0).color(text_dim()))
+                                .on_hover_text(item.path.display().to_string());
+                        });
                     }
                 });
             });

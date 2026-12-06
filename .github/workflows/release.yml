@@ -93,3 +93,62 @@ jobs:
           files: |
             dist/${{ steps.stage.outputs.asset_name }}
             dist/SHA256SUMS.txt
+
+  release-android-apk:
+    name: Build & Publish Android APK
+    needs: release-windows-x64
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK & pinned NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install SDK 36 & NDK 28.2.13676358
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
+
+      - name: Build Android APK
+        shell: pwsh
+        run: ./android/build-android.ps1
+
+      - name: Stage APK and SHA256SUMS-android.txt
+        id: stage_apk
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.event_name }}" -eq "push" ? "${{ github.ref_name }}" : "${{ inputs.tag }}".Trim()
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $cargoToml = Get-Content -Path "Cargo.toml" -Raw
+            if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') { $tag = "v$($Matches[1])" }
+          }
+          $apk = "android/app/build/outputs/apk/debug/app-debug.apk"
+          if (-not (Test-Path $apk)) { throw "APK missing at $apk" }
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+          $assetName = "disk-management-$tag-android.apk"
+          Copy-Item $apk "dist/$assetName" -Force
+          $hash = (Get-FileHash "dist/$assetName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "SHA256SUMS-android.txt"), "$hash  $assetName`n", $utf8)
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "asset_name=$assetName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Attach APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.stage_apk.outputs.tag }}
+          files: |
+            dist/${{ steps.stage_apk.outputs.asset_name }}
+            dist/SHA256SUMS-android.txt

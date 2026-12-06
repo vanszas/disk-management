@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Find Large Files on Windows | DiskManagement Guide</title>
-  <meta name="description" content="Use DiskManagement to scan a Windows drive, find large folders, compare saved scans, and review temporary file and cache cleanup.">
+  <title>Find Large Files on Windows &amp; Android | DiskManagement Guide</title>
+  <meta name="description" content="Use DiskManagement on Windows and Android to scan drives, preview media in Spotlight, find cold files and similar photos, and clean stale caches safely.">
   <link rel="canonical" href="https://vanszas.github.io/disk-management/guide/">
   <link rel="stylesheet" href="../site.css">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
@@ -13,42 +13,51 @@
   <header class="site-header">
     <div class="wrap nav">
       <a class="brand" href="../"><img src="../favicon.svg" width="28" height="28" alt="">DiskManagement</a>
-      <nav aria-label="Main"><a href="../#features">Features</a><a href="https://github.com/vanszas/disk-management/releases/latest">Windows download</a></nav>
+      <nav aria-label="Main"><a href="../#features">Features</a><a href="#android">Android</a><a href="https://github.com/vanszas/disk-management/releases/latest">Latest releases</a></nav>
     </div>
   </header>
   <main class="guide">
-    <h1>Find what’s taking up disk space on Windows</h1>
-    <p class="lead">Scan a drive with DiskManagement, follow the largest folders, and review cleanup options before removing anything.</p>
+    <h1>Find what’s taking up space on Windows &amp; Android</h1>
+    <p class="lead">Scan your Windows drives or Android phone storage, preview media safely in Spotlight, and review cleanup options before deleting anything.</p>
     <section id="download">
-      <h2>Download the portable app</h2>
+      <h2>Download the app</h2>
       <ol>
         <li>Open the <a href="https://github.com/vanszas/disk-management/releases/latest">latest DiskManagement release</a>.</li>
-        <li>Download the Windows x64 executable. To verify the download, compare its SHA-256 hash with the checksum for the same filename in <code>SHA256SUMS.txt</code>.</li>
-        <li>Run the executable. Standard scans read files your Windows account can access.</li>
+        <li>Download the Windows x64 executable or the Android APK. Verify either checksum against <code>SHA256SUMS.txt</code> or <code>SHA256SUMS-android.txt</code>.</li>
+        <li>Run the portable Windows binary directly, or install the APK on Android to receive future updates inside the app.</li>
       </ol>
       <pre><code>Get-FileHash -Algorithm SHA256 .\disk-management-*-windows-x64.exe</code></pre>
     </section>
     <section id="find-large-files">
-      <h2>Find large files and folders</h2>
+      <h2>Find large files, cold files, and similar photos</h2>
       <ol>
         <li>Select a drive and click <strong>Scan Drive</strong>, or use <strong>Browse Folder</strong> to limit the scan to a folder.</li>
-        <li>Open <strong>Disk Usage</strong>. Use <strong>List</strong> to read sizes or <strong>Treemap</strong> to spot the largest items by area.</li>
-        <li>Open a large folder to inspect its contents. Use search or the file-type filter to narrow the results.</li>
+        <li>Open <strong>Disk Usage</strong> to switch between <strong>List</strong> and <strong>Treemap</strong>, or open <strong>Heavy Files</strong> and filter by Cold Files age (<code>&gt;90d</code>, <code>&gt;180d</code>, <code>&gt;365d</code>) and export CSV reports.</li>
+        <li>Use <strong>Duplicates &amp; Similar Photos</strong> to match exact SHA-256 copies and perceptual dHash photo bursts with one-click <strong>Keep Best</strong> selection.</li>
+        <li>Select any file or folder to open the <strong>Spotlight Preview</strong> overlay: play video or audio, inspect text snippets, or run non-destructive <strong>Shrink Copy</strong> before deleting.</li>
       </ol>
       <p>Disk Usage shows the logical size measured during the last scan. The amount of free space you recover can differ for compressed, sparse, or linked files.</p>
     </section>
     <section id="growth">
       <h2>Compare disk usage over time</h2>
-      <p>Open <strong>Growth &amp; Alerts</strong> and choose Daily, Weekly, or Monthly. Reports use saved scans. With one scan, the app can show the starting size. A second scan provides a comparison.</p>
+      <p>Open <strong>Growth &amp; Alerts</strong> and choose Daily, Weekly, or Monthly. Reports use saved scans. With one scan, the app can show the starting size. A second scan provides a comparison and flags sudden bloat spikes.</p>
     </section>
     <section id="cleanup">
-      <h2>Review cache cleanup</h2>
+      <h2>Review caches, stale dev artifacts, and system files</h2>
       <ol>
-        <li>Open <strong>Cleanup &amp; Cache</strong> and check the exact folder paths and sizes.</li>
-        <li>Choose the items you recognize and review the confirmation before starting. Build caches may need to be rebuilt, and model files may need to be downloaded again.</li>
+        <li>Open <strong>Cleanup &amp; Cache</strong> and inspect stale build folders (<code>node_modules</code>, Rust <code>target</code>, <code>.venv</code>, Unreal <code>Intermediate/Saved</code>, Gradle) plus app and AI caches.</li>
+        <li>Open <strong>System Tools</strong> to view hidden Windows space breakdown (<code>hiberfil.sys</code>, <code>pagefile.sys</code>, <code>swapfile.sys</code>, <code>SoftwareDistribution</code>, <code>WinSxS</code>) before adjusting Windows settings.</li>
         <li>Use the Recycle Bin to restore items sent there. Permanent cleanup removes files immediately, so read the confirmation before approving it.</li>
       </ol>
-      <p>For background monitoring, open <strong>Settings</strong> and enable the tray monitor. Update availability and feature changes are documented in the <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">changelog</a>.</p>
+      <p>For background monitoring, open <strong>Settings</strong> and enable the tray monitor or automatic GitHub update checks. Release notes are documented in the <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">changelog</a>.</p>
+    </section>
+    <section id="android">
+      <h2>Using DiskManagement on Android</h2>
+      <ol>
+        <li>Install the Android APK and grant <strong>All files access</strong> when prompted so DiskManagement can scan full internal storage and mounted volumes.</li>
+        <li>Browse <strong>Disk Usage</strong> (List &amp; Treemap), clean <strong>WhatsApp Sent/Media</strong>, <strong>Telegram Cache</strong>, and <strong>Old Screenshots (&gt;30d)</strong>, or add the DiskManagement Home Screen Widget.</li>
+        <li>Tap any file or folder to focus it in <strong>Spotlight Preview</strong> with background blur and inline video/audio playback, or check <strong>Settings → Updates</strong> to download verified APK releases in-app.</li>
+      </ol>
     </section>
     <div class="actions"><a class="button" href="../">Back to DiskManagement</a></div>
   </main>

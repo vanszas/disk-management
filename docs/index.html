@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DiskManagement | Free Windows Disk Space Analyzer</title>
-  <meta name="description" content="Find what is taking up space on Windows 10 and 11. Explore large folders in a treemap, review caches, compare disk usage over time, and monitor CPU, GPU, RAM, and VRAM.">
+  <title>DiskManagement | Free Windows &amp; Android Disk Space Analyzer</title>
+  <meta name="description" content="Find what is taking up space on Windows 10/11 and Android. Explore folders in a treemap, preview media safely, find duplicates and stale dev caches, and monitor CPU, GPU, RAM, and VRAM.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="theme-color" content="#0e1110">
   <link rel="canonical" href="https://vanszas.github.io/disk-management/">
@@ -12,8 +12,8 @@
   <link rel="stylesheet" href="site.css">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="DiskManagement">
-  <meta property="og:title" content="DiskManagement | Free Windows Disk Space Analyzer">
-  <meta property="og:description" content="Find large files, explore disk usage, and review what you can clean. Free and open source for Windows 10 and 11.">
+  <meta property="og:title" content="DiskManagement | Free Windows &amp; Android Disk Space Analyzer">
+  <meta property="og:description" content="Find large files, preview media before deleting, explore disk usage, and review caches on Windows 10/11 and Android. Free and open source.">
   <meta property="og:url" content="https://vanszas.github.io/disk-management/">
   <meta property="og:image" content="https://vanszas.github.io/disk-management/screenshots/og-card.png">
   <meta property="og:image:alt" content="DiskManagement dashboard showing Windows drive capacity and hardware usage">
@@ -27,8 +27,8 @@
     "@id": "https://vanszas.github.io/disk-management/#app",
     "name": "DiskManagement",
     "url": "https://vanszas.github.io/disk-management/",
-    "description": "A free Windows disk space analyzer with a treemap, saved scan history, cache review, and live hardware monitoring.",
-    "operatingSystem": "Windows 10, Windows 11",
+    "description": "A free Windows and Android disk space analyzer with a treemap, Spotlight media preview, saved scan history, cache review, in-app updater, and live hardware monitoring.",
+    "operatingSystem": "Windows 10, Windows 11, Android 8.0+",
     "applicationCategory": "UtilitiesApplication",
     "downloadUrl": "https://github.com/vanszas/disk-management/releases/latest",
     "isAccessibleForFree": true,
@@ -45,6 +45,7 @@
       <a class="brand" href="./"><img src="favicon.svg" width="28" height="28" alt="">DiskManagement</a>
       <nav aria-label="Main">
         <a href="#features">Features</a>
+        <a href="#android">Android</a>
         <a href="guide/">Getting started</a>
         <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">Changelog</a>
       </nav>
@@ -54,13 +55,13 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <h1>See what’s filling your Windows drive.</h1>
-          <p class="lead">DiskManagement is a free Windows disk space analyzer. Find large files, trace folder growth, and review what you can clean.</p>
+          <h1>See what’s filling your drive and phone.</h1>
+          <p class="lead">DiskManagement is a free disk space analyzer for Windows 10/11 and Android. Spot large files, preview media in Spotlight, reclaim stale caches, and track storage growth over time.</p>
           <div class="actions">
-            <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download for Windows</a>
+            <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download Latest Release</a>
             <a class="button" href="guide/">Read the guide</a>
           </div>
-          <p class="meta">Windows 10 &amp; 11 · Portable x64 executable · MIT licensed</p>
+          <p class="meta">Windows 10 &amp; 11 portable x64 <code>.exe</code> · Android 8.0+ <code>.apk</code> · In-app auto-updates · MIT licensed</p>
         </div>
         <figure>
           <a href="screenshots/overview-dark.png">
@@ -73,8 +74,8 @@
     <section class="section" id="features">
       <div class="wrap feature-grid">
         <div class="copy">
-          <h2>Find the folders that use the most space</h2>
-          <p>Scan one drive or folder, sort by size, and drill down from a file list or treemap. Compare saved scans to see which files grew over the day, week, or month.</p>
+          <h2>Find the folders and cold files using the most space</h2>
+          <p>Scan a drive or folder, filter by Cold Files age (<code>&gt;90d</code>, <code>&gt;180d</code>, <code>&gt;365d</code>), export CSV reports, and drill down from a file list or squarified treemap. Compare saved scans to trace growth over the day, week, or month.</p>
           <a href="guide/#find-large-files">How to find large files and folders</a>
         </div>
         <figure>
@@ -92,28 +93,47 @@
           </a>
         </figure>
         <div class="copy">
-          <h2>Review caches before clearing them</h2>
-          <p>See which locations use space and choose what to review. DiskManagement distinguishes temporary caches from build artifacts and AI model files that can take time to download or rebuild.</p>
+          <h2>Review caches, stale dev artifacts, and system files</h2>
+          <p>Inspect temporary caches, stale project artifacts (<code>node_modules</code>, Rust <code>target</code>, <code>.venv</code>, Unreal <code>Intermediate</code>, Gradle), AI model stores, and hidden Windows system space (<code>hiberfil.sys</code>, <code>pagefile.sys</code>, <code>WinSxS</code>) before clearing anything.</p>
           <a href="guide/#cleanup">How to review cache cleanup</a>
         </div>
       </div>
     </section>
     <section class="section">
       <div class="wrap copy">
-        <h2>Monitor hardware while you work</h2>
-        <p>Check live CPU load, system memory, GPU activity, and dedicated VRAM. The optional tray monitor can show daily summaries and warn when memory or disk space runs low.</p>
+        <h2>Monitor hardware and verify files before deleting</h2>
+        <p>Check live CPU load, system memory, GPU activity, and dedicated VRAM alongside file-level safety tools across every workflow.</p>
         <div class="split">
-          <article><h3>Find duplicate files</h3><p>Compare files by SHA-256 and review duplicate groups before removing anything.</p></article>
-          <article><h3>Identify locked files</h3><p>Check which Windows processes are holding a file or folder open.</p></article>
+          <article><h3>Duplicate files &amp; Similar Photos</h3><p>Compare exact duplicates by SHA-256 and visual near-duplicates by perceptual dHash with one-click <strong>Keep Best</strong> selection.</p></article>
+          <article><h3>Spotlight preview &amp; Shrink Copy</h3><p>Focus selected items over a blurred veil, play video or audio or inspect snippets safely, and compress images or videos without overwriting originals.</p></article>
+          <article><h3>Locked files &amp; Hidden system space</h3><p>Identify which Windows processes hold a file open and inspect system overhead such as page files, hibernation files, and <code>WinSxS</code>.</p></article>
+          <article><h3>In-app GitHub auto-updater</h3><p>Both Windows and Android apps check GitHub Releases automatically, verify SHA-256 checksums, and apply updates without manual downloads.</p></article>
+        </div>
+      </div>
+    </section>
+    <section class="section" id="android">
+      <div class="wrap copy">
+        <h2>DiskManagement for Android</h2>
+        <p>Built with the same Obsidian &amp; Emerald workspace and Rust-backed squarified treemap, tailored for full phone storage inspection.</p>
+        <div class="split">
+          <article><h3>Full storage &amp; multi-volume scan</h3><p>Uses All Files Access (<code>MANAGE_EXTERNAL_STORAGE</code>) with real-time 0–100% progress, <code>files/s</code> speed, ETA, and internal/SD volume switching.</p></article>
+          <article><h3>Spotlight blur &amp; inline media player</h3><p>Blur background views when inspecting a file or folder, play videos and audio inline before deleting, and shrink oversized images.</p></article>
+          <article><h3>Messenger &amp; screenshot cleanup</h3><p>Reclaim space from WhatsApp Sent media, Telegram cache, Old Screenshots (&gt;30 days), Duplicate Files, Similar Photos, and Cold Files.</p></article>
+          <article><h3>Home screen widget &amp; APK self-updater</h3><p>Monitor free storage at a glance from the Obsidian &amp; Emerald home widget and install verified GitHub release APKs directly from the app.</p></article>
+        </div>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download Windows &amp; Android</a>
+          <a class="button" href="guide/#android">Android setup guide</a>
         </div>
       </div>
     </section>
     <section class="section">
       <div class="wrap copy">
         <h2>Common questions</h2>
-        <details><summary>Does DiskManagement need an installer?</summary><p>No. Download the Windows x64 executable from GitHub Releases and run it. Standard scans of accessible folders work as a regular Windows user.</p></details>
-        <details><summary>Does it upload my scan results?</summary><p>Disk scans and reports stay on your computer. The updater contacts GitHub for releases. Ollama monitoring queries the locally running Ollama service.</p></details>
-        <details><summary>Where can I read what changed?</summary><p>Read the <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">DiskManagement changelog</a> or the notes for your version on GitHub Releases.</p></details>
+        <details><summary>Does DiskManagement need an installer?</summary><p>No on Windows — download the portable x64 executable from GitHub Releases and run it. On Android, install the APK once and future updates can download and verify right inside the app.</p></details>
+        <details><summary>How does the Android app scan all folders?</summary><p>After granting All Files Access (<code>MANAGE_EXTERNAL_STORAGE</code>) on Android 11+, DiskManagement scans internal storage and mounted volumes locally and renders the same treemap, duplicate finder, and cleanup categories as Windows.</p></details>
+        <details><summary>Does it upload my scan results?</summary><p>Disk scans, previews, and exported CSV/JSON reports stay on your device. Only the opt-in GitHub release updater connects online to check and verify new releases.</p></details>
+        <details><summary>Where can I read what changed?</summary><p>Read the <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">DiskManagement changelog</a>, open <strong>Settings → View changelog</strong> inside the app, or check release notes on GitHub Releases.</p></details>
       </div>
     </section>
   </main>

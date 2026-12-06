@@ -4,6 +4,13 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [Unreleased]
+
+### Added
+- **Spotlight Preview & Shrink Copy (Windows)**: Inspect files and folders in a frosted-veil Spotlight overlay (`Esc` or backdrop click closes, background hover disabled), launch/play media in default Windows apps, view 6 KB text snippets or child breakdowns, and create non-destructive compressed copies (`Shrink Copy` via JPEG/ffmpeg).
+- **Advanced Windows Storage Tools**: Added **Cold Files** age filters (`All | >90d | >180d | >365d`), **CSV Export**, **Similar Photos** perceptual dHash matching (`Keep Best` + batch recycle), **Stale Dev Project Artifacts** scanner (`node_modules`, Rust `target`, `.venv`, Unreal `Intermediate/Saved`, Gradle), and **Hidden Windows System Space** breakdown (`hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, `SoftwareDistribution`, `WinSxS`, `System Volume Information`).
+- **Android Companion App (`android/`)**: Full internal and multi-volume storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI parity (`List | Treemap` via Rust JNI) with Windows-matching adaptive launcher icon, real-time `0–100%` scan progress (`files/s` & ETA), Spotlight preview with real background blur (`Modifier.blur`) and inline video/audio playback, WhatsApp Sent/Media, Telegram Cache, Old Screenshots (`>30d`), Similar Photos, Cold Files, CSV/JSON report export, Home Screen Widget, and an in-app GitHub APK self-updater with SHA-256 verification and CI release packaging.
+
 ## [0.3.1]
 
 ### Added

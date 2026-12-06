@@ -7,6 +7,7 @@ pub mod junk_view;
 pub mod network_view;
 pub mod overview;
 mod performance_view;
+pub mod preview;
 pub mod ram_view;
 pub mod services_view;
 pub mod startup_view;
@@ -173,6 +174,8 @@ pub struct DiskApp {
     update_staged: Option<PathBuf>,
     update_error: Option<String>,
     visual_audit: Option<VisualAudit>,
+    spotlight: Option<preview::SpotlightTarget>,
+    spotlight_status: Option<String>,
 }
 
 struct VisualAudit {
@@ -293,6 +296,8 @@ impl Default for DiskApp {
             update_staged: None,
             update_error: None,
             visual_audit: None,
+            spotlight: None,
+            spotlight_status: None,
         }
     }
 }
@@ -1682,6 +1687,7 @@ impl eframe::App for DiskApp {
 impl DiskApp {
     fn render(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        theme::set_spotlight_active(self.spotlight.is_some());
         if !self.theme_applied {
             apply_app_theme(&ctx, &self.app_theme);
             self.theme_applied = true;
@@ -2259,6 +2265,15 @@ impl DiskApp {
                             usage_view::UsageAction::ResetToDrive => {
                                 self.folder_scope = None;
                             }
+                            usage_view::UsageAction::Preview(path, bytes, is_folder) => {
+                                self.spotlight_status = None;
+                                self.spotlight = Some(preview::SpotlightTarget::from_path(
+                                    path,
+                                    bytes,
+                                    is_folder,
+                                    None,
+                                ));
+                            }
                         }
                     }
                     Tab::Growth => {
@@ -2390,6 +2405,65 @@ impl DiskApp {
                     self.action_status = Some(msg);
                 }
             });
+
+        if let Some((path, size_bytes, modified)) = self.files_state.pending_preview.take() {
+            self.spotlight_status = None;
+            self.spotlight = Some(preview::SpotlightTarget::from_path(
+                path,
+                size_bytes,
+                false,
+                modified,
+            ));
+        }
+        if let Some((path, size_bytes, modified_str)) = self.duplicates_state.pending_preview.take() {
+            self.spotlight_status = None;
+            self.spotlight = Some(preview::SpotlightTarget::from_path(
+                path,
+                size_bytes,
+                false,
+                Some(modified_str),
+            ));
+        }
+
+        if let Some(mut target) = self.spotlight.take() {
+            theme::set_spotlight_active(true);
+            match preview::render_spotlight_overlay(
+                &ctx,
+                &mut target,
+                self.action_busy || self.scanning,
+                &mut self.spotlight_status,
+            ) {
+                preview::SpotlightAction::Close => {
+                    self.spotlight_status = None;
+                }
+                preview::SpotlightAction::Drill(dir) => {
+                    self.spotlight_status = None;
+                    self.active_tab = Tab::Usage;
+                    self.usage_view.navigate_to(dir);
+                }
+                preview::SpotlightAction::ScanFolder(dir) => {
+                    self.spotlight_status = None;
+                    self.scan_specific_folder(&ctx, dir);
+                }
+                preview::SpotlightAction::Recycle(path, is_dir) => {
+                    self.spotlight_status = None;
+                    self.action_busy = true;
+                    self.action_started = Some(std::time::Instant::now());
+                    self.action_percent = Some(1);
+                    self.action_status = Some(format!("Moving {} to Recycle Bin...", path.display()));
+                    crate::actions::spawn_recycle_path(
+                        path,
+                        is_dir,
+                        self.action_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                preview::SpotlightAction::None => {
+                    self.spotlight = Some(target);
+                }
+            }
+        }
+        theme::set_spotlight_active(self.spotlight.is_some());
 
         self.step_visual_audit(&ctx);
     }

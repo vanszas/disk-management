@@ -19,9 +19,12 @@ pub enum FileSort {
 pub struct FilesViewState {
     pub filter: String,
     pub hide_protected: bool,
+    pub min_age_days: u64,
     pub sort_by: FileSort,
     pub sort_desc: bool,
     pub pending_recycle: Option<PathBuf>,
+    pub pending_preview: Option<(PathBuf, u64, Option<String>)>,
+    pub export_status: Option<String>,
 }
 
 impl Default for FilesViewState {
@@ -29,9 +32,12 @@ impl Default for FilesViewState {
         Self {
             filter: String::new(),
             hide_protected: true,
+            min_age_days: 0,
             sort_by: FileSort::Size,
             sort_desc: true,
             pending_recycle: None,
+            pending_preview: None,
+            export_status: None,
         }
     }
 }
@@ -73,17 +79,42 @@ pub fn render_files_view(
                 }
             }
         }
+
+        ui.label(RichText::new("Cold:").size(11.5).color(text_dim()));
+        for (days, label) in [(0u64, "All"), (90, ">90d"), (180, ">180d"), (365, ">365d")] {
+            ui.selectable_value(&mut state.min_age_days, days, label);
+        }
+
+        if super::theme::toolbar_btn(ui, "Export CSV", BtnStyle::Secondary, !files.is_empty()).clicked() {
+            match crate::scanner::advanced::export_heavy_files_csv(files) {
+                Ok(p) => state.export_status = Some(format!("Exported to {}", p.display())),
+                Err(e) => state.export_status = Some(e),
+            }
+        }
     });
+
+    if let Some(ref msg) = state.export_status {
+        ui.label(RichText::new(msg).size(11.5).color(super::theme::status_safe()));
+    }
 
     ui.add_space(6.0);
 
     let query = state.filter.to_lowercase();
+    let cutoff = (state.min_age_days > 0)
+        .then(|| chrono::Local::now() - chrono::Duration::days(state.min_age_days as i64));
     let mut indices: Vec<usize> = files
         .iter()
         .enumerate()
         .filter(|(_, file)| {
             if state.hide_protected && file.protected_reason.is_some() {
                 return false;
+            }
+            if let Some(cut) = cutoff {
+                match file.modified {
+                    Some(dt) if dt > cut => return false,
+                    None => return false,
+                    _ => {}
+                }
             }
             if query.is_empty() {
                 return true;
@@ -177,7 +208,7 @@ pub fn render_files_view(
     let name_w = (avail_w * 0.23).clamp(140.0, 240.0);
     let date_w = 82.0;
     let size_w = 84.0;
-    let act_w = 140.0;
+    let act_w = 188.0;
     let dir_w = (avail_w - name_w - date_w - size_w - act_w - fixed_pad).max(110.0);
 
     table_header_frame().show(ui, |ui| {
@@ -308,6 +339,20 @@ pub fn render_files_view(
                                 .clicked()
                             {
                                 state.pending_recycle = Some(file.path.clone());
+                            }
+                            let preview_lbl = if super::preview::classify_media_kind(&file.path, false) == super::preview::MediaKind::Video
+                                || super::preview::classify_media_kind(&file.path, false) == super::preview::MediaKind::Audio
+                            {
+                                "Play"
+                            } else {
+                                "Preview"
+                            };
+                            if row_btn(ui, preview_lbl, BtnStyle::Accent, true)
+                                .on_hover_text("Focus & play/preview before deleting")
+                                .clicked()
+                            {
+                                let mod_str = file.modified.map(|dt| dt.format("%Y-%m-%d").to_string());
+                                state.pending_preview = Some((file.path.clone(), file.size_bytes, mod_str));
                             }
                             if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
                                 open_in_explorer(&file.path);

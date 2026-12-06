@@ -1,0 +1,451 @@
+use crate::actions::{open_in_explorer, open_with_default_app};
+use crate::models::format_bytes;
+use crate::safety::classify_path_safety;
+use crate::storage::user_protected;
+use crate::ui::theme::{
+    BtnStyle, accent, accent_subtle, card_frame, colors, is_light_mode, status_badge, status_crit,
+    status_safe, status_warn, text_dim, text_muted, text_primary, toolbar_btn,
+};
+use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Sense, Stroke};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Video,
+    Audio,
+    Image,
+    Text,
+    Document,
+    Archive,
+    Folder,
+    Other,
+}
+
+impl MediaKind {
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Video => "VIDEO",
+            Self::Audio => "AUDIO",
+            Self::Image => "IMAGE",
+            Self::Text => "TEXT",
+            Self::Document => "DOCUMENT",
+            Self::Archive => "ARCHIVE",
+            Self::Folder => "FOLDER",
+            Self::Other => "FILE",
+        }
+    }
+
+    pub fn play_cta(self) -> &'static str {
+        match self {
+            Self::Video => "▶ Play Video",
+            Self::Audio => "▶ Play Audio",
+            Self::Image => "Preview Image",
+            Self::Text => "Open in Editor",
+            Self::Document => "Open Document",
+            Self::Archive => "Open Archive",
+            Self::Folder => "Open in Explorer",
+            Self::Other => "Open File",
+        }
+    }
+}
+
+pub fn classify_media_kind(path: &Path, is_folder: bool) -> MediaKind {
+    if is_folder {
+        return MediaKind::Folder;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" | "flv" | "3gp" => MediaKind::Video,
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "wma" | "opus" => MediaKind::Audio,
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "tiff" | "heic" | "svg" => MediaKind::Image,
+        "txt" | "md" | "json" | "toml" | "yaml" | "yml" | "log" | "csv" | "ini" | "xml" | "html"
+        | "css" | "rs" | "kt" | "py" | "js" | "ts" | "tsx" | "c" | "cpp" | "h" | "sh" | "ps1"
+        | "bat" | "cfg" => MediaKind::Text,
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => MediaKind::Document,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "apk" | "iso" => MediaKind::Archive,
+        _ => MediaKind::Other,
+    }
+}
+
+#[derive(Clone)]
+pub struct SpotlightTarget {
+    pub path: PathBuf,
+    pub name: String,
+    pub size_bytes: u64,
+    pub is_folder: bool,
+    pub kind: MediaKind,
+    pub modified: Option<String>,
+    pub protected_reason: Option<String>,
+    pub text_snippet: Option<String>,
+    pub folder_preview: Vec<(String, bool)>,
+    pub confirm_recycle: bool,
+    pub shrink_busy: bool,
+    shrink_result: Arc<Mutex<Option<Result<crate::scanner::advanced::ShrinkResult, String>>>>,
+}
+
+impl SpotlightTarget {
+    pub fn from_path(
+        path: PathBuf,
+        size_bytes: u64,
+        is_folder: bool,
+        modified: Option<String>,
+    ) -> Self {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| path.display().to_string());
+        let kind = classify_media_kind(&path, is_folder);
+        let protected_reason = classify_path_safety(&path)
+            .protected_reason()
+            .map(str::to_owned)
+            .or_else(|| {
+                if user_protected(&path, is_folder) {
+                    Some("Contains a protected system or user path".to_owned())
+                } else {
+                    None
+                }
+            });
+
+        let text_snippet = if kind == MediaKind::Text && path.is_file() {
+            read_text_snippet(&path, 6144)
+        } else {
+            None
+        };
+
+        let mut folder_preview = Vec::new();
+        if is_folder
+            && path.is_dir()
+            && let Ok(entries) = std::fs::read_dir(&path)
+        {
+            for entry in entries.flatten().take(6) {
+                let entry_name = entry.file_name().to_string_lossy().into_owned();
+                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                folder_preview.push((entry_name, is_dir));
+            }
+        }
+
+        Self {
+            path,
+            name,
+            size_bytes,
+            is_folder,
+            kind,
+            modified,
+            protected_reason,
+            text_snippet,
+            folder_preview,
+            confirm_recycle: false,
+            shrink_busy: false,
+            shrink_result: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+fn read_text_snippet(path: &Path, limit: usize) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(limit.min(6144));
+    let mut handle = file.take(limit as u64);
+    handle.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpotlightAction {
+    None,
+    Close,
+    Drill(PathBuf),
+    ScanFolder(PathBuf),
+    Recycle(PathBuf, bool),
+}
+
+pub fn render_spotlight_overlay(
+    ctx: &egui::Context,
+    target: &mut SpotlightTarget,
+    busy: bool,
+    status: &mut Option<String>,
+) -> SpotlightAction {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return SpotlightAction::Close;
+    }
+
+    if let Ok(mut guard) = target.shrink_result.try_lock()
+        && let Some(res) = guard.take()
+    {
+        target.shrink_busy = false;
+        *status = Some(match res {
+            Ok(sr) => {
+                let saved = sr.original_bytes.saturating_sub(sr.new_bytes);
+                format!(
+                    "Shrunk copy saved ({} -> {}, saved {}): {}",
+                    format_bytes(sr.original_bytes),
+                    format_bytes(sr.new_bytes),
+                    format_bytes(saved),
+                    sr.output_path.display()
+                )
+            }
+            Err(e) => e,
+        });
+    }
+
+    let screen = ctx.content_rect();
+    let mut action = SpotlightAction::None;
+
+    // Full-screen frosted/blurred dimmer scrim catching all hover and click events behind the card.
+    egui::Area::new(egui::Id::unique("dm_spotlight_backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            let veil = if is_light_mode() {
+                Color32::from_rgba_unmultiplied(232, 238, 235, 214)
+            } else {
+                Color32::from_rgba_unmultiplied(6, 9, 12, 212)
+            };
+            let soft_mist = if is_light_mode() {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 55)
+            } else {
+                Color32::from_rgba_unmultiplied(22, 34, 28, 70)
+            };
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, veil);
+            ui.painter().rect_filled(rect.shrink(12.0), CornerRadius::same(18), soft_mist);
+            if resp.clicked() {
+                action = SpotlightAction::Close;
+            }
+        });
+
+    if action != SpotlightAction::None {
+        return action;
+    }
+
+    let card_w = (screen.width() - 36.0).clamp(260.0, 560.0);
+    egui::Area::new(egui::Id::unique("dm_spotlight_card"))
+        .order(egui::Order::Tooltip)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let c = colors();
+            egui::Frame::new()
+                .fill(c.surface)
+                .stroke(Stroke::new(1.5, accent()))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(card_w);
+                    ui.spacing_mut().item_spacing.y = 9.0;
+
+                    ui.horizontal(|ui| {
+                        let badge_col = match target.kind {
+                            MediaKind::Video | MediaKind::Audio => accent(),
+                            MediaKind::Image => Color32::from_rgb(56, 189, 248),
+                            MediaKind::Folder => status_warn(),
+                            _ => text_muted(),
+                        };
+                        status_badge(ui, target.kind.badge(), badge_col);
+                        ui.label(
+                            RichText::new(&target.name)
+                                .size(15.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if toolbar_btn(ui, "✕ Close", BtnStyle::Ghost, true).clicked() {
+                                action = SpotlightAction::Close;
+                            }
+                        });
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("Size: {}", format_bytes(target.size_bytes)))
+                                .size(12.0)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        if let Some(ref modified) = target.modified {
+                            ui.label(
+                                RichText::new(format!("· Modified: {modified}"))
+                                    .size(12.0)
+                                    .color(text_muted()),
+                            );
+                        }
+                        if let Some(ref reason) = target.protected_reason {
+                            status_badge(ui, "Protected", status_crit()).on_hover_text(reason);
+                        } else {
+                            status_badge(ui, "Safe to inspect", status_safe());
+                        }
+                    });
+
+                    card_frame().show(ui, |ui| {
+                        ui.label(
+                            RichText::new(target.path.display().to_string())
+                                .size(11.5)
+                                .monospace()
+                                .color(text_dim()),
+                        );
+                    });
+
+                    if let Some(ref snippet) = target.text_snippet {
+                        card_frame().show(ui, |ui| {
+                            ui.label(RichText::new("File Preview").size(11.5).strong().color(text_muted()));
+                            ScrollArea::vertical()
+                                .id_salt("spotlight_text_preview")
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(snippet)
+                                                .size(11.5)
+                                                .monospace()
+                                                .color(text_primary()),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        });
+                    } else if target.is_folder {
+                        card_frame().show(ui, |ui| {
+                            ui.label(RichText::new("Folder Contents Preview").size(11.5).strong().color(text_muted()));
+                            if target.folder_preview.is_empty() {
+                                ui.label(RichText::new("Empty or unreadable directory.").size(11.5).color(text_dim()));
+                            } else {
+                                for (child, is_dir) in &target.folder_preview {
+                                    let prefix = if *is_dir { "[DIR]" } else { "[FILE]" };
+                                    ui.label(
+                                        RichText::new(format!("{prefix} {child}"))
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(text_primary()),
+                                    );
+                                }
+                            }
+                        });
+                    } else {
+                        egui::Frame::new()
+                            .fill(accent_subtle())
+                            .stroke(Stroke::new(1.0, c.border))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Inspect safely in Windows default player/viewer before deleting:")
+                                            .size(12.0)
+                                            .color(text_primary()),
+                                    );
+                                    if toolbar_btn(ui, target.kind.play_cta(), BtnStyle::Primary, true).clicked() {
+                                        match open_with_default_app(&target.path) {
+                                            Ok(()) => *status = Some(format!("Opened {} in default app.", target.name)),
+                                            Err(err) => *status = Some(err),
+                                        }
+                                    }
+                                });
+                            });
+                    }
+
+                    if let Some(msg) = status {
+                        ui.label(RichText::new(msg.as_str()).size(11.5).color(status_warn()));
+                    }
+
+                    ui.separator();
+
+                    ui.horizontal_wrapped(|ui| {
+                        if target.is_folder {
+                            if toolbar_btn(ui, "Drill into Folder", BtnStyle::Primary, true).clicked() {
+                                action = SpotlightAction::Drill(target.path.clone());
+                            }
+                            if toolbar_btn(ui, "Scan Folder", BtnStyle::Secondary, !busy).clicked() {
+                                action = SpotlightAction::ScanFolder(target.path.clone());
+                            }
+                        } else {
+                            if toolbar_btn(ui, target.kind.play_cta(), BtnStyle::Primary, true).clicked() {
+                                match open_with_default_app(&target.path) {
+                                    Ok(()) => *status = Some(format!("Opened {} in default app.", target.name)),
+                                    Err(err) => *status = Some(err),
+                                }
+                            }
+                            if matches!(target.kind, MediaKind::Image | MediaKind::Video) {
+                                let lbl = if target.shrink_busy { "Shrinking..." } else { "Shrink Copy" };
+                                if toolbar_btn(ui, lbl, BtnStyle::Secondary, !target.shrink_busy && !busy)
+                                    .on_hover_text("Create a compressed copy alongside the original without deleting")
+                                    .clicked()
+                                {
+                                    target.shrink_busy = true;
+                                    *status = Some(format!("Compressing {}...", target.name));
+                                    let p = target.path.clone();
+                                    let slot = Arc::clone(&target.shrink_result);
+                                    let ctx_c = ctx.clone();
+                                    std::thread::spawn(move || {
+                                        let r = crate::scanner::advanced::shrink_media_file(&p);
+                                        if let Ok(mut g) = slot.lock() {
+                                            *g = Some(r);
+                                        }
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                        }
+
+                        if toolbar_btn(ui, "Show in Explorer", BtnStyle::Secondary, true).clicked() {
+                            open_in_explorer(&target.path);
+                        }
+                        if toolbar_btn(ui, "Copy Path", BtnStyle::Ghost, true).clicked() {
+                            ctx.copy_text(target.path.display().to_string());
+                            *status = Some("Path copied to clipboard.".to_owned());
+                        }
+
+                        if target.protected_reason.is_none() {
+                            if target.confirm_recycle {
+                                if toolbar_btn(ui, "Confirm Recycle", BtnStyle::Danger, !busy).clicked() {
+                                    action = SpotlightAction::Recycle(target.path.clone(), target.is_folder);
+                                }
+                                if toolbar_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
+                                    target.confirm_recycle = false;
+                                }
+                            } else if toolbar_btn(ui, "Move to Recycle Bin", BtnStyle::Danger, !busy).clicked() {
+                                target.confirm_recycle = true;
+                            }
+                        }
+                    });
+                });
+        });
+
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_media_and_folder_kinds() {
+        assert_eq!(classify_media_kind(Path::new("clip.mp4"), false), MediaKind::Video);
+        assert_eq!(classify_media_kind(Path::new("song.MP3"), false), MediaKind::Audio);
+        assert_eq!(classify_media_kind(Path::new("shot.PNG"), false), MediaKind::Image);
+        assert_eq!(classify_media_kind(Path::new("notes.md"), false), MediaKind::Text);
+        assert_eq!(classify_media_kind(Path::new("any"), true), MediaKind::Folder);
+        assert_eq!(classify_media_kind(Path::new("blob.bin"), false), MediaKind::Other);
+    }
+
+    #[test]
+    fn loads_text_snippet_into_spotlight_target() {
+        let dir = std::env::temp_dir().join(format!("dm-preview-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, "hello spotlight preview").unwrap();
+
+        let target = SpotlightTarget::from_path(file.clone(), 23, false, Some("2026-12-06".into()));
+        assert_eq!(target.kind, MediaKind::Text);
+        assert_eq!(target.text_snippet.as_deref(), Some("hello spotlight preview"));
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+}

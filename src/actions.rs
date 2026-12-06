@@ -105,6 +105,37 @@ pub fn open_in_explorer(path: &Path) {
     }
 }
 
+pub fn open_with_default_app(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let target: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as isize) <= 32 {
+        Err(format!("Windows could not open {} (ShellExecute code {})", path.display(), res as isize))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn measure_dir_size(path: &Path) -> (u64, u64) {
     junk::dir_size_safe(path)
 }

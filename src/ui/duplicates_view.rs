@@ -12,7 +12,7 @@ use egui::{RichText, ScrollArea};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,10 +22,17 @@ pub enum DupScope {
     FullDrive,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DupMode {
+    ExactSha256,
+    SimilarPhotos,
+}
+
 pub struct DuplicatesViewState {
     pub filter: String,
     pub min_size_mb: u64,
     pub scope: DupScope,
+    pub mode: DupMode,
     pub scanning: bool,
     pub progress: f32,
     pub progress_text: String,
@@ -33,6 +40,13 @@ pub struct DuplicatesViewState {
     pub selected: HashSet<PathBuf>,
     pub confirm_batch: bool,
     pub pending_recycle: Option<PathBuf>,
+    pub pending_preview: Option<(PathBuf, u64, String)>,
+    pub export_status: Option<String>,
+    pub similar_busy: bool,
+    pub similar_groups: Vec<crate::scanner::advanced::SimilarPhotoGroup>,
+    pub selected_similar: HashSet<PathBuf>,
+    pub confirm_similar_batch: bool,
+    pub similar_rx: Option<Receiver<Result<Vec<crate::scanner::advanced::SimilarPhotoGroup>, String>>>,
 }
 
 impl Default for DuplicatesViewState {
@@ -41,6 +55,7 @@ impl Default for DuplicatesViewState {
             filter: String::new(),
             min_size_mb: 5,
             scope: DupScope::UserLibraries,
+            mode: DupMode::ExactSha256,
             scanning: false,
             progress: 0.0,
             progress_text: String::new(),
@@ -48,6 +63,13 @@ impl Default for DuplicatesViewState {
             selected: HashSet::new(),
             confirm_batch: false,
             pending_recycle: None,
+            pending_preview: None,
+            export_status: None,
+            similar_busy: false,
+            similar_groups: Vec::new(),
+            selected_similar: HashSet::new(),
+            confirm_similar_batch: false,
+            similar_rx: None,
         }
     }
 }
@@ -96,7 +118,150 @@ pub fn render_duplicates_view(
     action_tx: &Sender<ScanMessage>,
     on_action_started: &mut Option<String>,
 ) {
+    if let Some(ref rx) = state.similar_rx
+        && let Ok(res) = rx.try_recv()
+    {
+        state.similar_rx = None;
+        state.similar_busy = false;
+        match res {
+            Ok(g) => state.similar_groups = g,
+            Err(e) => state.export_status = Some(e),
+        }
+    }
+
     let total_wasted: u64 = groups.iter().map(|g| g.wasted_bytes).sum();
+
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut state.mode, DupMode::ExactSha256, "Exact Duplicates (SHA-256)");
+        ui.selectable_value(&mut state.mode, DupMode::SimilarPhotos, "Similar Photos (dHash)");
+        if state.mode == DupMode::ExactSha256
+            && toolbar_btn(ui, "Export CSV", BtnStyle::Secondary, !groups.is_empty()).clicked()
+        {
+            match crate::scanner::advanced::export_duplicates_csv(groups) {
+                Ok(p) => state.export_status = Some(format!("Exported to {}", p.display())),
+                Err(e) => state.export_status = Some(e),
+            }
+        }
+    });
+    if let Some(ref msg) = state.export_status {
+        ui.label(RichText::new(msg).size(11.5).color(status_safe()));
+    }
+    ui.add_space(4.0);
+
+    if state.mode == DupMode::SimilarPhotos {
+        let sim_wasted: u64 = state.similar_groups.iter().map(|g| g.reclaimable_bytes).sum();
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                status_dot(ui, if sim_wasted > 0 { status_warn() } else { status_safe() });
+                ui.label(
+                    RichText::new(format!(
+                        "Similar Photo Groups (dHash <= 6): {}  ·  Reclaimable: {}",
+                        state.similar_groups.len(),
+                        format_bytes(sim_wasted)
+                    ))
+                    .size(12.0)
+                    .monospace()
+                    .color(text_primary()),
+                );
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut state.scope, DupScope::UserLibraries, "Libraries");
+                ui.selectable_value(&mut state.scope, DupScope::UserProfile, "Profile");
+                let scan_lbl = if state.similar_busy { "Hashing Photos..." } else { "Find Similar Photos" };
+                if toolbar_btn(ui, scan_lbl, BtnStyle::Primary, !state.similar_busy).clicked() {
+                    let roots = match state.scope {
+                        DupScope::UserLibraries => {
+                            let libs = user_library_roots();
+                            if libs.is_empty() { vec![PathBuf::from(selected_drive)] } else { libs }
+                        }
+                        DupScope::UserProfile | DupScope::FullDrive => std::env::var_os("USERPROFILE")
+                            .map(|p| vec![PathBuf::from(p)])
+                            .unwrap_or_else(|| vec![PathBuf::from(selected_drive)]),
+                    };
+                    let (tx, rx) = mpsc::channel();
+                    state.similar_rx = Some(rx);
+                    state.similar_busy = true;
+                    state.selected_similar.clear();
+                    state.confirm_similar_batch = false;
+                    let ctx_c = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let res = crate::scanner::advanced::scan_similar_photos(&roots, 6);
+                        let _ = tx.send(res);
+                        ctx_c.request_repaint();
+                    });
+                }
+                if !state.similar_groups.is_empty()
+                    && row_btn(ui, "Keep Best (Largest)", BtnStyle::Secondary, true).clicked()
+                {
+                    state.selected_similar.clear();
+                    for g in &state.similar_groups {
+                        for f in g.files.iter().skip(1) {
+                            state.selected_similar.insert(f.path.clone());
+                        }
+                    }
+                }
+                if !state.selected_similar.is_empty() {
+                    if !state.confirm_similar_batch {
+                        if row_btn(ui, &format!("Recycle ({})", state.selected_similar.len()), BtnStyle::Danger, !action_busy).clicked() {
+                            state.confirm_similar_batch = true;
+                        }
+                    } else {
+                        if row_btn(ui, "Confirm Recycle", BtnStyle::Danger, !action_busy).clicked() {
+                            let targets: Vec<PathBuf> = state.selected_similar.drain().collect();
+                            for grp in state.similar_groups.iter_mut() {
+                                grp.files.retain(|f| !targets.contains(&f.path));
+                                grp.reclaimable_bytes = grp.files.iter().skip(1).map(|f| f.size_bytes).sum();
+                            }
+                            state.similar_groups.retain(|g| g.files.len() >= 2);
+                            *on_action_started = Some(format!("Recycling {} similar photos...", targets.len()));
+                            spawn_batch_recycle(targets, action_tx.clone(), ui.ctx().clone());
+                            state.confirm_similar_batch = false;
+                        }
+                        if row_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
+                            state.confirm_similar_batch = false;
+                        }
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ScrollArea::vertical().id_salt("similar_photos_scroll").show(ui, |ui| {
+            if state.similar_groups.is_empty() {
+                ui.weak("Click 'Find Similar Photos' to detect visually similar burst shots or screenshots via perceptual dHash.");
+            }
+            for (gi, g) in state.similar_groups.iter().enumerate() {
+                card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("Group #{} · {} similar images · Save {}", gi + 1, g.files.len(), format_bytes(g.reclaimable_bytes)))
+                            .size(12.0)
+                            .strong()
+                            .color(status_safe()),
+                    );
+                    for (fi, f) in g.files.iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            let mut chk = state.selected_similar.contains(&f.path);
+                            if ui.checkbox(&mut chk, "").changed() {
+                                if chk { state.selected_similar.insert(f.path.clone()); }
+                                else { state.selected_similar.remove(&f.path); }
+                            }
+                            if fi == 0 {
+                                status_badge(ui, "BEST", status_safe());
+                            }
+                            ui.label(RichText::new(format_bytes(f.size_bytes)).monospace().size(11.5).color(text_primary()));
+                            ui.label(RichText::new(f.path.display().to_string()).monospace().size(11.0).color(text_muted()));
+                            if row_btn(ui, "Preview", BtnStyle::Accent, true).clicked() {
+                                state.pending_preview = Some((f.path.clone(), f.size_bytes, "Photo".to_owned()));
+                            }
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        });
+        return;
+    }
 
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -300,7 +465,7 @@ pub fn render_duplicates_view(
         let grp_w = 84.0;
         let date_w = 82.0;
         let size_w = 84.0;
-        let act_w = 140.0;
+        let act_w = 188.0;
         let path_w = (avail_w - chk_w - grp_w - date_w - size_w - act_w - fixed_pad).max(120.0);
 
         table_header_frame().show(ui, |ui| {
@@ -441,6 +606,23 @@ pub fn render_duplicates_view(
                                     .clicked()
                                 {
                                     state.pending_recycle = Some(row.path.clone());
+                                }
+                                let preview_lbl = if super::preview::classify_media_kind(&row.path, false) == super::preview::MediaKind::Video
+                                    || super::preview::classify_media_kind(&row.path, false) == super::preview::MediaKind::Audio
+                                {
+                                    "Play"
+                                } else {
+                                    "Preview"
+                                };
+                                if row_btn(ui, preview_lbl, BtnStyle::Accent, true)
+                                    .on_hover_text("Focus & play/preview before selecting")
+                                    .clicked()
+                                {
+                                    state.pending_preview = Some((
+                                        row.path.clone(),
+                                        row.size_bytes,
+                                        row.modified_str.clone(),
+                                    ));
                                 }
                                 if row_btn(ui, "Open", BtnStyle::Secondary, true).clicked() {
                                     open_in_explorer(&row.path);

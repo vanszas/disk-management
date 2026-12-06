@@ -18,6 +18,7 @@ pub enum UsageAction {
     RescanCurrent,
     ScanFolder(PathBuf),
     ResetToDrive,
+    Preview(PathBuf, u64, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ enum RowAction {
     Drill,
     Recycle,
     Scan,
+    Preview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -85,6 +87,21 @@ impl UsageView {
 
     pub fn invalidate(&mut self) {
         self.scope = None;
+    }
+
+    pub fn navigate_to(&mut self, dir: PathBuf) {
+        if dir != self.folder {
+            if self.history.last() != Some(&self.folder) {
+                self.history.push(self.folder.clone());
+            }
+            self.forward.clear();
+            self.folder = dir;
+            self.search.clear();
+            self.input.clear();
+            self.focused_row = None;
+            self.pending_recycle = None;
+            self.result = None;
+        }
     }
 
     pub fn load_demo_data(
@@ -530,7 +547,8 @@ impl UsageView {
 
         let row_count = usage.rows.len();
         self.focused_row = clamp_focus_index(self.focused_row, row_count);
-        let delete_prompt_active = self.pending_recycle.is_some() || self.recycle_pending.is_some();
+        let spotlight_active = super::theme::is_spotlight_active();
+        let delete_prompt_active = self.pending_recycle.is_some() || self.recycle_pending.is_some() || spotlight_active;
         let allow_keys = self.mode == ViewMode::List
             && !ui.ctx().egui_wants_keyboard_input()
             && !delete_prompt_active;
@@ -590,7 +608,7 @@ impl UsageView {
                         let spacing = ui.spacing().item_spacing.x;
                         let wide_row = row_w >= 580.0;
                         let size_w = 128.0;
-                        let act_w = 166.0;
+                        let act_w = 210.0;
                         let name_w = (row_w - size_w - act_w - spacing * 2.0).max(120.0);
 
                         for (row_idx, (path, bytes, folder)) in usage.rows.iter().enumerate() {
@@ -611,7 +629,7 @@ impl UsageView {
                                     super::theme::row_odd()
                                 };
                                 let force_hover = self.demo_hover_row == Some(row_idx)
-                                    || self.focused_row == Some(row_idx);
+                                    || (!spotlight_active && self.focused_row == Some(row_idx));
                                 let row_id = ui.make_persistent_id(("usage_focus_row", path));
 
                                 let (row_resp, row_hovered) = super::theme::animated_focus_row(
@@ -636,8 +654,8 @@ impl UsageView {
                                                             if clickable_folder(ui, &relative, path, active_focus) {
                                                                 next_folder = Some(path.clone());
                                                             }
-                                                        } else {
-                                                clip(ui, &relative, active_focus);
+                                                        } else if clickable_file(ui, &relative, path, active_focus) {
+                                                            action = UsageAction::Preview(path.clone(), *bytes, false);
                                                         }
                                                         if focus_on && t > 0.05 {
                                                             let line_start = ui.cursor().min.x + 8.0;
@@ -695,6 +713,7 @@ impl UsageView {
                                                                 action = UsageAction::ScanFolder(path.clone());
                                                             }
                                                             RowAction::Recycle => recycle_request = Some((path.clone(), *folder)),
+                                                            RowAction::Preview => action = UsageAction::Preview(path.clone(), *bytes, *folder),
                                                             RowAction::None => {}
                                                         }
                                                     },
@@ -708,8 +727,8 @@ impl UsageView {
                                                     if clickable_folder(ui, &relative, path, active_focus) {
                                                         next_folder = Some(path.clone());
                                                     }
-                                                } else {
-                                                    clip(ui, &relative, active_focus);
+                                                } else if clickable_file(ui, &relative, path, active_focus) {
+                                                    action = UsageAction::Preview(path.clone(), *bytes, false);
                                                 }
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(format_bytes(*bytes));
@@ -719,6 +738,7 @@ impl UsageView {
                                                             action = UsageAction::ScanFolder(path.clone());
                                                         }
                                                         RowAction::Recycle => recycle_request = Some((path.clone(), *folder)),
+                                                        RowAction::Preview => action = UsageAction::Preview(path.clone(), *bytes, *folder),
                                                         RowAction::None => {}
                                                     }
                                                 });
@@ -737,10 +757,11 @@ impl UsageView {
                                     match menu.inner {
                                         RowAction::Scan => action = UsageAction::ScanFolder(path.clone()),
                                         RowAction::Recycle => recycle_request = Some((path.clone(), *folder)),
+                                        RowAction::Preview => action = UsageAction::Preview(path.clone(), *bytes, *folder),
                                         _ => {}
                                     }
                                 }
-                                if row_hovered {
+                                if !spotlight_active && row_hovered {
                                     if !key_nav_used && (pointer_moved || self.focused_row.is_none()) {
                                         self.focused_row = Some(row_idx);
                                     }
@@ -775,6 +796,9 @@ impl UsageView {
                     treemap::TreemapAction::Drill(path) => next_folder = Some(path),
                     treemap::TreemapAction::Scan(path) => action = UsageAction::ScanFolder(path),
                     treemap::TreemapAction::Recycle(path) => recycle_request = Some((path, true)),
+                    treemap::TreemapAction::Preview(path, bytes, is_folder) => {
+                        action = UsageAction::Preview(path, bytes, is_folder);
+                    }
                     treemap::TreemapAction::None => {}
                 }
                 if usage.matches > usage.rows.len() {
@@ -913,6 +937,24 @@ fn clip(ui: &mut egui::Ui, value: &str, strong: bool) {
     let text = egui::RichText::new(value);
     ui.add(egui::Label::new(if strong { text.strong() } else { text.weak() }).truncate())
         .on_hover_text(value);
+}
+
+fn clickable_file(ui: &mut egui::Ui, label: &str, full_path: &Path, focused: bool) -> bool {
+    let color = if focused {
+        super::theme::accent()
+    } else {
+        super::theme::text_primary()
+    };
+    let resp = ui.add(
+        egui::Label::new(egui::RichText::new(label).color(color))
+            .truncate()
+            .sense(egui::Sense::click()),
+    );
+    if resp.hovered() && !super::theme::is_spotlight_active() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(format!("Click to preview/play {}", full_path.display()))
+        .clicked()
 }
 
 fn summarize(
@@ -1094,6 +1136,10 @@ mod tests {
 }
 
 fn usage_row_menu(ui: &mut egui::Ui, path: &Path, folder: bool, enabled: bool) -> RowAction {
+    if ui.button(if folder { "Focus / Inspect…" } else { "Preview / Play…" }).clicked() {
+        ui.close();
+        return RowAction::Preview;
+    }
     if folder && ui.add_enabled(enabled, egui::Button::new("Scan this folder")).clicked() {
         ui.close();
         return RowAction::Scan;
@@ -1151,10 +1197,24 @@ fn file_actions(
             {
                 act = RowAction::Drill;
             }
-        } else if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true)
-            .clicked()
-        {
-            open_in_explorer(path);
+        } else {
+            if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true).clicked() {
+                open_in_explorer(path);
+            }
+            let preview_lbl = if matches!(
+                super::preview::classify_media_kind(path, false),
+                super::preview::MediaKind::Video | super::preview::MediaKind::Audio
+            ) {
+                "Play"
+            } else {
+                "Preview"
+            };
+            if super::theme::row_btn(ui, preview_lbl, super::theme::BtnStyle::Accent, true)
+                .on_hover_text("Focus & play/preview before deleting")
+                .clicked()
+            {
+                act = RowAction::Preview;
+            }
         }
     } else {
         if folder {
@@ -1175,10 +1235,26 @@ fn file_actions(
             {
                 act = RowAction::Scan;
             }
-        } else if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true)
-            .clicked()
-        {
-            open_in_explorer(path);
+        } else {
+            let preview_lbl = if matches!(
+                super::preview::classify_media_kind(path, false),
+                super::preview::MediaKind::Video | super::preview::MediaKind::Audio
+            ) {
+                "Play"
+            } else {
+                "Preview"
+            };
+            if super::theme::row_btn(ui, preview_lbl, super::theme::BtnStyle::Accent, true)
+                .on_hover_text("Focus & play/preview before deleting")
+                .clicked()
+            {
+                act = RowAction::Preview;
+            }
+            if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true)
+                .clicked()
+            {
+                open_in_explorer(path);
+            }
         }
         draw_menu(ui, &mut act);
     }

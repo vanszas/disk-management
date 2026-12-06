@@ -8,12 +8,12 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3B82F6.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/vanszas/disk-management?label=Release&color=10B981)](https://github.com/vanszas/disk-management/releases/latest)
-[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078D6.svg)](https://github.com/vanszas/disk-management/releases/latest)
-[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20egui-orange.svg)](Cargo.toml)
+[![Platform: Windows & Android](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Android%208%2B-0078D6.svg)](https://github.com/vanszas/disk-management/releases/latest)
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20egui%20%2F%20Compose-orange.svg)](Cargo.toml)
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-6366F1.svg)](https://vanszas.github.io/disk-management/)
 [![Creator: vanszas](https://img.shields.io/badge/Creator-vanszas-1ED760.svg)](https://github.com/vanszas)
 
-[Download v0.3.0 (`.exe`)](https://github.com/vanszas/disk-management/releases/latest) · [Changelog](CHANGELOG.md) · [Official Landing Page](https://vanszas.github.io/disk-management/) · [GitHub @vanszas](https://github.com/vanszas) · [Report a Bug](https://github.com/vanszas/disk-management/issues) · [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
+[Download Latest (`.exe` &amp; `.apk`)](https://github.com/vanszas/disk-management/releases/latest) · [Changelog](CHANGELOG.md) · [Official Landing Page](https://vanszas.github.io/disk-management/) · [GitHub @vanszas](https://github.com/vanszas) · [Report a Bug](https://github.com/vanszas/disk-management/issues) · [Third-Party Licenses](THIRD_PARTY_LICENSES.md)
 
 </div>
 
@@ -36,10 +36,15 @@
 - **Interactive Folder Explorer & Squarified Treemap (`Disk Usage`)**: Switch between **List | Treemap** modes, browse subdirectories with **Back / Forward history**, **Up / Root**, **clickable breadcrumbs**, and **Keyboard Focus Bar navigation** (`ArrowUp`/`ArrowDown`, `Enter`, `Backspace`, `Delete` confirmation) plus instant file-type filtering and search.
 - **Growth Tracking, Bloat Spikes & Space Goals**: Daily/weekly/monthly storage snapshots (`.gz`-compressed locally) with sudden **Bloat Spike** detection, alert cards, and tray notifications.
 - **Windows Explorer Integration & Opt-In Watchdog**: One-click HKCU-only (no admin required) Explorer right-click `"Scan with DiskManagement"` menu (`--scan <path>` with single-instance handoff) and an opt-in 24h **Auto-Clean Watchdog** restricted strictly to safe allowlisted caches.
-- **Heavy Files & Duplicate Finder**: Fast size-bucket prefiltering paired with SHA-256 hash confirmation to safely locate redundant files.
+- **Heavy Files, Cold Files & Duplicates / Similar Photos**: Fast size-bucket prefiltering with SHA-256 duplicate verification, Cold Files age filters (`>90d`, `>180d`, `>365d`), CSV export, and perceptual dHash **Similar Photos** grouping with **Keep Best**.
+- **Spotlight Preview & Shrink Copy**: Inspect selected files or folders in a frosted-veil overlay (disabling background hover), play media in default apps, read text snippets, and create non-destructive compressed copies (`Shrink Copy`).
 
-### Safe Developer & AI Cache Cleanup
-- **Allowlisted Cache Detection**: Identifies `uv`, `pip`, `npm`, `Cargo target`, `Gradle`, `NVIDIA DXCache`, Windows `Temp`, `HuggingFace Hub`, and `Ollama` model caches with **Safe** vs. **Review** risk classification.
+### Safe Developer, AI & System Cache Cleanup
+- **Allowlisted Cache & Dev Artifact Detection**: Identifies `uv`, `pip`, `npm`, stale project build trees (`node_modules`, Cargo `target`, `.venv`, Unreal `Intermediate/Saved`, Gradle), `NVIDIA DXCache`, Windows `Temp`, `HuggingFace Hub`, and `Ollama` model caches with **Safe** vs. **Review** risk classification.
+- **Hidden Windows System Space**: Breaks down `hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, `SoftwareDistribution`, `WinSxS`, and `System Volume Information`.
+
+### Android Companion App (`android/`)
+- **Mobile Parity & Rust JNI Treemap**: Full internal & multi-volume storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI, real-time `0–100%` progress, Spotlight background blur with inline video/audio player, WhatsApp/Telegram/Screenshot cleaners, Home Screen Widget, and in-app GitHub APK self-updater with SHA-256 verification.
 - **Recycle Bin First**: Cleanup actions send items to the Windows Recycle Bin by default via [`trash`](https://crates.io/crates/trash), with critical OS paths strictly protected in [`src/safety.rs`](src/safety.rs).
 - **Smart Clean**: One-click selection of verified safe caches and stale temp items without touching user documents or OS folders.
 
@@ -88,12 +93,12 @@
 
 ## Quick Start
 
-### Option 1: Download Prebuilt Windows Binary (Recommended)
-1. Go to the [**v0.3.0 Release page**](https://github.com/vanszas/disk-management/releases/tag/v0.3.0).
-2. Download `disk-management-v0.3.0-windows-x64.exe`.
+### Option 1: Download Prebuilt Binary / APK (Recommended)
+1. Go to the [**Latest Release page**](https://github.com/vanszas/disk-management/releases/latest).
+2. Download the Windows x64 executable (`disk-management-*-windows-x64.exe`) or the Android APK (`disk-management-*-android.apk`).
 3. Optionally verify its checksum against `SHA256SUMS.txt` in PowerShell:
    ```powershell
-   Get-FileHash .\disk-management-v0.3.0-windows-x64.exe -Algorithm SHA256
+   Get-FileHash .\disk-management-*-windows-x64.exe -Algorithm SHA256
    ```
 4. Double-click to run — **no installation, no telemetry, no admin rights required** for normal drive scans, Explorer HKCU integration, and user cache cleanup.
 

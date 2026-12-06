@@ -16,6 +16,7 @@ pub enum TreemapAction {
     Drill(PathBuf),
     Scan(PathBuf),
     Recycle(PathBuf),
+    Preview(PathBuf, u64, bool),
 }
 
 pub struct TreemapRenderOut {
@@ -354,8 +355,12 @@ pub fn render(
                     }
                 }
 
-                if resp.clicked() && *is_folder {
-                    out.action = TreemapAction::Drill(path.clone());
+                if resp.clicked() {
+                    if *is_folder {
+                        out.action = TreemapAction::Drill(path.clone());
+                    } else {
+                        out.action = TreemapAction::Preview(path.clone(), *bytes, false);
+                    }
                 }
 
                 resp.context_menu(|ui| {
@@ -366,6 +371,10 @@ pub fn render(
                             .color(fg_muted),
                     );
                     ui.separator();
+                    if ui.button(if *is_folder { "Focus / Inspect…" } else { "Preview / Play…" }).clicked() {
+                        out.action = TreemapAction::Preview(path.clone(), *bytes, *is_folder);
+                        ui.close();
+                    }
                     if *is_folder {
                         if ui.button("Drill into folder").clicked() {
                             out.action = TreemapAction::Drill(path.clone());
@@ -393,7 +402,7 @@ pub fn render(
                     }
                 });
 
-                if resp.hovered() {
+                if !crate::ui::theme::is_spotlight_active() && resp.hovered() {
                     out.hovered = Some((rel_name.clone(), *bytes, path.clone(), *is_folder));
                     hovered_tile_data =
                         Some((path.as_path(), rel_name, *bytes, share_pct, *is_folder));
