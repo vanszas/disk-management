@@ -1,14 +1,17 @@
 use chrono::{DateTime, Local};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GENERIC_READ, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH,
-    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-    WIN32_FIND_DATAW,
+    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch,
+    FindFirstFileExW, FindNextFileW, OPEN_EXISTING, WIN32_FIND_DATAW,
 };
 
 const WINDOWS_TO_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
@@ -227,4 +230,253 @@ where
     }
 
     Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MftEntry {
+    pub frn: u64,
+    pub parent_frn: u64,
+    pub name: OsString,
+    pub is_dir: bool,
+    pub is_reparse: bool,
+}
+
+pub(crate) fn drive_root_letter(path: &Path) -> Option<char> {
+    let s = path.to_str()?;
+    let bytes = s.as_bytes();
+    if (bytes.len() == 2 && bytes[1] == b':')
+        || (bytes.len() == 3 && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/'))
+    {
+        let ch = bytes[0] as char;
+        if ch.is_ascii_alphabetic() {
+            return Some(ch.to_ascii_uppercase());
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_mft_paths(
+    drive_root: &Path,
+    entries: &[MftEntry],
+) -> Vec<(PathBuf, bool, bool)> {
+    const FRN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+    const NTFS_ROOT_FRN: u64 = 5;
+
+    let mut dir_map: HashMap<u64, (u64, usize)> = HashMap::new();
+    for (idx, e) in entries.iter().enumerate() {
+        if e.is_dir {
+            dir_map.insert(e.frn & FRN_MASK, (e.parent_frn & FRN_MASK, idx));
+        }
+    }
+
+    let mut cache: HashMap<u64, PathBuf> = HashMap::new();
+    cache.insert(NTFS_ROOT_FRN, drive_root.to_path_buf());
+
+    fn resolve_dir(
+        frn: u64,
+        entries: &[MftEntry],
+        dir_map: &HashMap<u64, (u64, usize)>,
+        cache: &mut HashMap<u64, PathBuf>,
+        depth: u8,
+    ) -> Option<PathBuf> {
+        let key = frn & 0x0000_FFFF_FFFF_FFFF;
+        if let Some(p) = cache.get(&key) {
+            return Some(p.clone());
+        }
+        if depth > 64 {
+            return None;
+        }
+        let &(parent_frn, idx) = dir_map.get(&key)?;
+        if parent_frn == key {
+            return None;
+        }
+        let parent_path = resolve_dir(parent_frn, entries, dir_map, cache, depth + 1)?;
+        let full = parent_path.join(&entries[idx].name);
+        cache.insert(key, full.clone());
+        Some(full)
+    }
+
+    let mut resolved = Vec::with_capacity(entries.len());
+    for e in entries {
+        if (e.frn & FRN_MASK) == NTFS_ROOT_FRN {
+            continue;
+        }
+        if let Some(parent_path) = resolve_dir(e.parent_frn, entries, &dir_map, &mut cache, 0) {
+            resolved.push((parent_path.join(&e.name), e.is_dir, e.is_reparse));
+        }
+    }
+    resolved
+}
+
+/// Attempts fast NTFS USN/MFT enumeration when running elevated on a local NTFS volume.
+/// Returns `None` gracefully if non-admin, non-NTFS, or cancelled so callers fall back to `read_dir_win32`.
+pub(crate) fn try_enumerate_ntfs_volume(
+    drive_root: &Path,
+    cancel: &AtomicBool,
+) -> Option<Vec<(PathBuf, bool, bool)>> {
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, MFT_ENUM_DATA_V0, USN_JOURNAL_DATA_V0,
+        USN_RECORD_V2,
+    };
+
+    let letter = drive_root_letter(drive_root)?;
+    let vol_str = format!("\\\\.\\{letter}:");
+    let wide: Vec<u16> = vol_str.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+    struct VolHandle(HANDLE);
+    impl Drop for VolHandle {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    let _vol = VolHandle(handle);
+
+    let mut journal: USN_JOURNAL_DATA_V0 = unsafe { std::mem::zeroed() };
+    let mut bytes_ret: u32 = 0;
+    let q_ok = unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_QUERY_USN_JOURNAL,
+            std::ptr::null(),
+            0,
+            (&mut journal as *mut USN_JOURNAL_DATA_V0).cast(),
+            std::mem::size_of::<USN_JOURNAL_DATA_V0>() as u32,
+            &mut bytes_ret,
+            std::ptr::null_mut(),
+        )
+    };
+    if q_ok == 0 {
+        return None;
+    }
+
+    let mut med = MFT_ENUM_DATA_V0 {
+        StartFileReferenceNumber: 0,
+        LowUsn: 0,
+        HighUsn: journal.NextUsn,
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut raw_entries = Vec::with_capacity(65_536);
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        bytes_ret = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_ENUM_USN_DATA,
+                (&med as *const MFT_ENUM_DATA_V0).cast(),
+                std::mem::size_of::<MFT_ENUM_DATA_V0>() as u32,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut bytes_ret,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || bytes_ret <= 8 {
+            break;
+        }
+
+        let next_usn = u64::from_le_bytes(buf[0..8].try_into().ok()?);
+        let mut offset = 8usize;
+        let total = bytes_ret as usize;
+        while offset + std::mem::size_of::<USN_RECORD_V2>() <= total {
+            let rec_ptr = unsafe { buf.as_ptr().add(offset).cast::<USN_RECORD_V2>() };
+            let rec = unsafe { std::ptr::read_unaligned(rec_ptr) };
+            let rec_len = rec.RecordLength as usize;
+            if rec_len == 0 || offset + rec_len > total {
+                break;
+            }
+            if rec.MajorVersion == 2 {
+                let name_off = offset + rec.FileNameOffset as usize;
+                let name_bytes = rec.FileNameLength as usize;
+                if name_bytes >= 2 && name_off + name_bytes <= offset + rec_len {
+                    let count = name_bytes / 2;
+                    let mut wide_name = Vec::with_capacity(count);
+                    for i in 0..count {
+                        let lo = buf[name_off + i * 2];
+                        let hi = buf[name_off + i * 2 + 1];
+                        wide_name.push(u16::from_le_bytes([lo, hi]));
+                    }
+                    let attrs = rec.FileAttributes;
+                    raw_entries.push(MftEntry {
+                        frn: rec.FileReferenceNumber,
+                        parent_frn: rec.ParentFileReferenceNumber,
+                        name: OsString::from_wide(&wide_name),
+                        is_dir: (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0,
+                        is_reparse: (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0,
+                    });
+                }
+            }
+            offset += rec_len;
+        }
+        if next_usn == med.StartFileReferenceNumber {
+            break;
+        }
+        med.StartFileReferenceNumber = next_usn;
+    }
+
+    if raw_entries.is_empty() {
+        return None;
+    }
+    Some(resolve_mft_paths(drive_root, &raw_entries))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_drive_root_letters() {
+        assert_eq!(drive_root_letter(Path::new(r"C:\")), Some('C'));
+        assert_eq!(drive_root_letter(Path::new("d:")), Some('D'));
+        assert_eq!(drive_root_letter(Path::new(r"C:\Users\demo")), None);
+    }
+
+    #[test]
+    fn resolves_mft_parent_links_and_skips_orphans() {
+        let entries = vec![
+            MftEntry {
+                frn: (1u64 << 48) | 100,
+                parent_frn: 5,
+                name: OsString::from("Projects"),
+                is_dir: true,
+                is_reparse: false,
+            },
+            MftEntry {
+                frn: 101,
+                parent_frn: (2u64 << 48) | 100,
+                name: OsString::from("main.rs"),
+                is_dir: false,
+                is_reparse: false,
+            },
+            MftEntry {
+                frn: 102,
+                parent_frn: 9999,
+                name: OsString::from("orphan.bin"),
+                is_dir: false,
+                is_reparse: false,
+            },
+        ];
+        let out = resolve_mft_paths(Path::new(r"C:\"), &entries);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, PathBuf::from(r"C:\Projects"));
+        assert_eq!(out[1].0, PathBuf::from(r"C:\Projects\main.rs"));
+    }
 }

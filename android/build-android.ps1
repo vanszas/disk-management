@@ -1,5 +1,6 @@
 param(
     [switch]$Bundle,
+    [switch]$ReleaseApk,
     [switch]$Instrumented,
     [ValidateSet('arm64-v8a', 'armeabi-v7a', 'x86_64')][string]$Abi
 )
@@ -41,6 +42,7 @@ foreach ($arch in $architectures) {
 }
 $wrapper = if ($onWindows) { "$PSScriptRoot/gradlew.bat" } else { "$PSScriptRoot/gradlew" }
 $tasks = @('assembleDebug')
+if ($ReleaseApk) { $tasks = @('assembleRelease') }
 if ($Bundle) { $tasks += 'bundleRelease' }
 if ($Instrumented) { $tasks += 'assembleDebugAndroidTest' }
 if ($Abi) { $tasks += "-PdiskManagementAbi=$Abi" }

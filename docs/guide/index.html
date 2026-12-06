@@ -46,17 +46,18 @@
       <h2>Review caches, stale dev artifacts, and system files</h2>
       <ol>
         <li>Open <strong>Cleanup &amp; Cache</strong> and inspect stale build folders (<code>node_modules</code>, Rust <code>target</code>, <code>.venv</code>, Unreal <code>Intermediate/Saved</code>, Gradle) plus app and AI caches.</li>
-        <li>Open <strong>System Tools</strong> to view hidden Windows space breakdown (<code>hiberfil.sys</code>, <code>pagefile.sys</code>, <code>swapfile.sys</code>, <code>SoftwareDistribution</code>, <code>WinSxS</code>) before adjusting Windows settings.</li>
+        <li>Open <strong>System Tools</strong> to view hidden Windows space breakdown (<code>hiberfil.sys</code>, <code>pagefile.sys</code>, <code>swapfile.sys</code>, <code>SoftwareDistribution</code>, <code>WinSxS</code>), inspect SSD/NVMe S.M.A.R.T. temperature and wear health, and restore deleted Recycle Bin entries directly inside the app.</li>
         <li>Use the Recycle Bin to restore items sent there. Permanent cleanup removes files immediately, so read the confirmation before approving it.</li>
       </ol>
-      <p>For background monitoring, open <strong>Settings</strong> and enable the tray monitor or automatic GitHub update checks. Release notes are documented in the <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">changelog</a>.</p>
+      <p>Running DiskManagement as Administrator automatically enables direct NTFS <code>$MFT</code> / USN drive scanning; non-admin scans fall back smoothly to multithreaded Win32 directory traversal. Release notes are documented in the <a href="https://github.com/vanszas/disk-management/blob/main/CHANGELOG.md">changelog</a>.</p>
     </section>
     <section id="android">
       <h2>Using DiskManagement on Android</h2>
       <ol>
-        <li>Install the Android APK and grant <strong>All files access</strong> when prompted so DiskManagement can scan full internal storage and mounted volumes.</li>
-        <li>Browse <strong>Disk Usage</strong> (List &amp; Treemap), clean <strong>WhatsApp Sent/Media</strong>, <strong>Telegram Cache</strong>, and <strong>Old Screenshots (&gt;30d)</strong>, or add the DiskManagement Home Screen Widget.</li>
-        <li>Tap any file or folder to focus it in <strong>Spotlight Preview</strong> with background blur and inline video/audio playback, or check <strong>Settings → Updates</strong> to download verified APK releases in-app.</li>
+        <li>Install the signed release APK and grant <strong>All files access</strong> when prompted so DiskManagement can scan full internal storage and mounted volumes.</li>
+        <li>Browse <strong>Disk Usage</strong> (Rust JNI List &amp; Treemap), clean <strong>WhatsApp Sent/Media</strong>, <strong>Telegram Cache</strong>, and <strong>Old Screenshots (&gt;30d)</strong>, or add the DiskManagement Home Screen Widget.</li>
+        <li>Tap any file or folder to focus it in <strong>Spotlight Preview</strong> with background blur, Media3 ExoPlayer video/audio playback, image shrinking, and Android 11+ safe <strong>Move to Trash (30d)</strong>.</li>
+        <li>Enable <strong>Daily Storage Watchdog</strong> in <strong>Settings</strong> to alert on low storage (&lt;15%) or bloat spikes, or check <strong>Settings → Updates</strong> to install verified APK releases in-app.</li>
       </ol>
     </section>
     <div class="actions"><a class="button" href="../">Back to DiskManagement</a></div>

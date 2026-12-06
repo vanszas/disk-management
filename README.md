@@ -32,19 +32,19 @@
 ## Key Features
 
 ### Storage Analysis & Navigation
-- **Fast Drive & Folder Scanning**: Multi-threaded NTFS scanning with realistic **0–100% progress bar**, live speed (`files/s`), and ETA estimation (`Fast Scan` or full verification scan).
+- **Fast Drive & Folder Scanning (`$MFT` + Win32)**: Multithreaded NTFS scanning with optional direct NTFS `$MFT` / USN volume enumeration (when elevated), realistic **0–100% progress bar**, live speed (`files/s`), and ETA estimation.
 - **Interactive Folder Explorer & Squarified Treemap (`Disk Usage`)**: Switch between **List | Treemap** modes, browse subdirectories with **Back / Forward history**, **Up / Root**, **clickable breadcrumbs**, and **Keyboard Focus Bar navigation** (`ArrowUp`/`ArrowDown`, `Enter`, `Backspace`, `Delete` confirmation) plus instant file-type filtering and search.
 - **Growth Tracking, Bloat Spikes & Space Goals**: Daily/weekly/monthly storage snapshots (`.gz`-compressed locally) with sudden **Bloat Spike** detection, alert cards, and tray notifications.
 - **Windows Explorer Integration & Opt-In Watchdog**: One-click HKCU-only (no admin required) Explorer right-click `"Scan with DiskManagement"` menu (`--scan <path>` with single-instance handoff) and an opt-in 24h **Auto-Clean Watchdog** restricted strictly to safe allowlisted caches.
 - **Heavy Files, Cold Files & Duplicates / Similar Photos**: Fast size-bucket prefiltering with SHA-256 duplicate verification, Cold Files age filters (`>90d`, `>180d`, `>365d`), CSV export, and perceptual dHash **Similar Photos** grouping with **Keep Best**.
-- **Spotlight Preview & Shrink Copy**: Inspect selected files or folders in a frosted-veil overlay (disabling background hover), play media in default apps, read text snippets, and create non-destructive compressed copies (`Shrink Copy`).
+- **Spotlight Preview & Shrink Copy**: Inspect selected files or folders in a frosted-veil overlay (disabling background hover) with inline Win32 Explorer thumbnails, launch media in default apps, read text snippets, and create non-destructive compressed copies (`Shrink Copy`).
 
 ### Safe Developer, AI & System Cache Cleanup
 - **Allowlisted Cache & Dev Artifact Detection**: Identifies `uv`, `pip`, `npm`, stale project build trees (`node_modules`, Cargo `target`, `.venv`, Unreal `Intermediate/Saved`, Gradle), `NVIDIA DXCache`, Windows `Temp`, `HuggingFace Hub`, and `Ollama` model caches with **Safe** vs. **Review** risk classification.
-- **Hidden Windows System Space**: Breaks down `hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, `SoftwareDistribution`, `WinSxS`, and `System Volume Information`.
+- **SSD / NVMe Health, Hidden System Space & Recycle Bin Restore**: Check S.M.A.R.T. temperature/wear/errors, break down `hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, `SoftwareDistribution`, `WinSxS`, and restore recently deleted items directly from the in-app **Recycle Bin** drawer.
 
 ### Android Companion App (`android/`)
-- **Mobile Parity & Rust JNI Treemap**: Full internal & multi-volume storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI, real-time `0–100%` progress, Spotlight background blur with inline video/audio player, WhatsApp/Telegram/Screenshot cleaners, Home Screen Widget, and in-app GitHub APK self-updater with SHA-256 verification.
+- **Signed R8 Mobile Parity & Rust JNI Core**: Full internal & multi-volume storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI, Rust JNI Treemap + SHA-256 fast hashing, Spotlight background blur with **Media3 ExoPlayer** video/audio playback, Android 11+ safe **Move to Trash (30d)**, WhatsApp/Telegram/Screenshot cleaners, daily **WorkManager Watchdog** notifications, Home Screen Widget, and in-app GitHub APK self-updater with SHA-256 verification.
 - **Recycle Bin First**: Cleanup actions send items to the Windows Recycle Bin by default via [`trash`](https://crates.io/crates/trash), with critical OS paths strictly protected in [`src/safety.rs`](src/safety.rs).
 - **Smart Clean**: One-click selection of verified safe caches and stale temp items without touching user documents or OS folders.
 

@@ -388,6 +388,21 @@ where
     let history_dir = want_capture.then(|| super::snapshot::snapshot_dir().join("growth"));
     let initial_bloat = find_dev_bloat_ancestor(root);
 
+    if win_walk::drive_root_letter(root).is_some()
+        && let Some(mft_entries) = win_walk::try_enumerate_ntfs_volume(root, cancel)
+    {
+        return scan_via_mft_entries(
+            root,
+            fast_mode,
+            cancel,
+            mft_entries,
+            capture,
+            history_dir.as_deref(),
+            stale_before,
+            &mut on_progress,
+        );
+    }
+
     let ctx = ScanCtx {
         fast_mode,
         cancel: cancel.as_ref(),
@@ -526,4 +541,178 @@ fn find_dev_bloat_ancestor(path: &Path) -> Option<(PathBuf, &'static str)> {
         }
     }
     None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_via_mft_entries<F>(
+    root: &Path,
+    fast_mode: bool,
+    cancel: &AtomicBool,
+    mft_entries: Vec<(PathBuf, bool, bool)>,
+    mut capture: Option<&mut super::growth::Capture>,
+    history_dir: Option<&Path>,
+    stale_before: DateTime<Local>,
+    on_progress: &mut F,
+) -> DriveScanResult
+where
+    F: FnMut(u64, u64, &str, Option<DriveScanResult>),
+{
+    let mut top_folder_map: HashMap<PathBuf, (u64, u64)> = HashMap::new();
+    let mut dev_bloat_map: HashMap<PathBuf, (String, u64, u64)> = HashMap::new();
+    let mut heap: BinaryHeap<Reverse<HeapFile>> = BinaryHeap::with_capacity(MAX_HEAVY_FILES + 1);
+    let mut temporary_files = Vec::new();
+    let mut total_files = 0u64;
+    let mut total_bytes = 0u64;
+    let mut skipped_entries = 0u64;
+    let mut excluded_entries = 0u64;
+    let mut last_emit = Instant::now();
+    let mut last_snapshot = Instant::now();
+    let want_capture = capture.is_some();
+    let stale_before_sys: std::time::SystemTime = stale_before.into();
+
+    let file_paths: Vec<PathBuf> = mft_entries
+        .into_iter()
+        .filter_map(|(path, is_dir, is_reparse)| {
+            if is_reparse || is_dir {
+                if is_reparse {
+                    excluded_entries += 1;
+                }
+                return None;
+            }
+            if let Some(hdir) = history_dir
+                && path.starts_with(hdir)
+            {
+                return None;
+            }
+            let skip_sys = path.components().any(|c| {
+                c.as_os_str()
+                    .to_str()
+                    .is_some_and(|s| {
+                        s.eq_ignore_ascii_case("System Volume Information")
+                            || s.eq_ignore_ascii_case("$Recycle.Bin")
+                    })
+            });
+            if skip_sys || (fast_mode && is_fast_scan_skip_dir(&path)) {
+                excluded_entries += 1;
+                return None;
+            }
+            Some(path)
+        })
+        .collect();
+
+    for chunk in file_paths.chunks(4096) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let stat_chunk: Vec<_> = chunk
+            .par_iter()
+            .map(|p| {
+                let meta = std::fs::symlink_metadata(p).ok();
+                (p, meta)
+            })
+            .collect();
+
+        for (path, meta_opt) in stat_chunk {
+            let Some(meta) = meta_opt else {
+                skipped_entries += 1;
+                continue;
+            };
+            let size = meta.len();
+            let modified_dt = meta.modified().ok().map(DateTime::<Local>::from);
+            total_files += 1;
+            total_bytes = total_bytes.saturating_add(size);
+
+            if let Ok(rel) = path.strip_prefix(root) {
+                if let Some(first) = rel.components().next() {
+                    let top_path = root.join(first.as_os_str());
+                    let entry = top_folder_map.entry(top_path).or_insert((0, 0));
+                    entry.0 = entry.0.saturating_add(size);
+                    entry.1 += 1;
+                }
+            }
+
+            if let Some(cap) = capture.as_deref_mut()
+                && want_capture
+                && (total_files <= 25_000 || size >= 256 * 1024)
+            {
+                cap.files.insert(path.clone(), size);
+            }
+
+            if let Some((bloat_path, label)) = find_dev_bloat_ancestor(path) {
+                let b = dev_bloat_map
+                    .entry(bloat_path)
+                    .or_insert_with(|| (label.to_string(), 0, 0));
+                b.1 = b.1.saturating_add(size);
+                b.2 += 1;
+            }
+
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if matches!(ext.as_str(), "part" | "crdownload" | "dmp" | "mdmp")
+                && meta.modified().ok().is_some_and(|m| m <= stale_before_sys)
+            {
+                temporary_files.push(HeavyFile {
+                    name: path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    path: path.clone(),
+                    size_bytes: size,
+                    modified: modified_dt,
+                    extension: ext,
+                    protected_reason: classify_path_safety(path)
+                        .protected_reason()
+                        .map(str::to_string),
+                });
+            }
+
+            if size >= HEAVY_FILE_THRESHOLD {
+                heap.push(Reverse(HeapFile {
+                    size,
+                    path: path.clone(),
+                    modified: modified_dt,
+                }));
+                if heap.len() > MAX_HEAVY_FILES {
+                    heap.pop();
+                }
+            }
+        }
+
+        let need_snapshot = last_snapshot.elapsed().as_millis() >= 600;
+        if need_snapshot || last_emit.elapsed().as_millis() >= 75 {
+            let label = chunk.last().and_then(|p| p.to_str()).unwrap_or("");
+            let snapshot = if need_snapshot {
+                last_snapshot = Instant::now();
+                Some(build_scan_result(
+                    &heap,
+                    &top_folder_map,
+                    &dev_bloat_map,
+                    total_files,
+                    total_bytes,
+                    skipped_entries,
+                ))
+            } else {
+                None
+            };
+            on_progress(total_files, total_bytes, label, snapshot);
+            last_emit = Instant::now();
+        }
+    }
+
+    let mut result = build_scan_result(
+        &heap,
+        &top_folder_map,
+        &dev_bloat_map,
+        total_files,
+        total_bytes,
+        skipped_entries,
+    );
+    temporary_files.sort_unstable_by_key(|file| Reverse(file.size_bytes));
+    temporary_files.truncate(50);
+    result.temporary_files = temporary_files;
+    result.excluded_entries = excluded_entries;
+    result
 }

@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-label="DiskManagement Android Treemap and Spotlight Media3 blur preview mockup">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F0D"/>
+      <stop offset="100%" stop-color="#131B16"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#71E39A"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="540" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1" y="1" width="958" height="538" rx="17" fill="none" stroke="#29332C" stroke-width="2"/>
+
+  <!-- Left Phone: Usage Treemap + Cleanup + Watchdog -->
+  <g transform="translate(88, 34)">
+    <rect width="340" height="472" rx="30" fill="#101512" stroke="#29332C" stroke-width="3"/>
+    <rect x="128" y="12" width="84" height="6" rx="3" fill="#29332C"/>
+
+    <!-- Header -->
+    <text x="24" y="48" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="16" font-weight="700">DiskManagement</text>
+    <rect x="166" y="34" width="52" height="20" rx="10" fill="#142B1F"/>
+    <text x="192" y="48" text-anchor="middle" fill="#71E39A" font-family="Inter, Segoe UI, sans-serif" font-size="10" font-weight="700">v0.3.2</text>
+    <rect x="258" y="34" width="58" height="20" rx="10" fill="#18201B" stroke="#29332C"/>
+    <text x="287" y="48" text-anchor="middle" fill="#A6B3A8" font-family="Inter, Segoe UI, sans-serif" font-size="10" font-weight="600">Treemap</text>
+
+    <!-- Bento Summary Card -->
+    <rect x="20" y="68" width="300" height="74" rx="12" fill="#151916" stroke="#29332C"/>
+    <text x="34" y="90" fill="#A6B3A8" font-family="Inter, Segoe UI, sans-serif" font-size="11">Internal Storage (/storage/emulated/0)</text>
+    <text x="34" y="114" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="19" font-weight="700">94.2 GB <tspan fill="#71E39A" font-size="12" font-weight="600">· 33.8 GB Free</tspan></text>
+    <rect x="34" y="124" width="272" height="7" rx="3.5" fill="#202823"/>
+    <rect x="34" y="124" width="200" height="7" rx="3.5" fill="url(#accentGrad)"/>
+
+    <!-- Rust JNI Treemap Block -->
+    <rect x="20" y="154" width="300" height="148" rx="12" fill="#151916" stroke="#29332C"/>
+    <text x="34" y="174" fill="#A6B3A8" font-family="Inter, Segoe UI, sans-serif" font-size="11" font-weight="600">Squarified Treemap (Rust JNI)</text>
+    <rect x="32" y="184" width="144" height="106" rx="6" fill="#2A1B1A" stroke="#EF4444" stroke-opacity="0.6"/>
+    <text x="42" y="206" fill="#FCA5A5" font-family="Inter, Segoe UI, sans-serif" font-size="12" font-weight="700">DCIM / Camera</text>
+    <text x="42" y="224" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="11">38.4 GB</text>
+
+    <rect x="182" y="184" width="126" height="58" rx="6" fill="#292114" stroke="#F59E0B" stroke-opacity="0.6"/>
+    <text x="192" y="204" fill="#FCD34D" font-family="Inter, Segoe UI, sans-serif" font-size="11" font-weight="700">Android / WhatsApp</text>
+    <text x="192" y="222" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="10">14.2 GB</text>
+
+    <rect x="182" y="248" width="76" height="42" rx="6" fill="#162231" stroke="#38BDF8" stroke-opacity="0.6"/>
+    <text x="190" y="268" fill="#7DD3FC" font-family="Inter, Segoe UI, sans-serif" font-size="10" font-weight="700">Download</text>
+    <text x="190" y="282" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="10">8.9 GB</text>
+
+    <rect x="264" y="248" width="44" height="42" rx="6" fill="#1C2420" stroke="#71E39A" stroke-opacity="0.5"/>
+    <text x="286" y="273" text-anchor="middle" fill="#71E39A" font-family="Inter, Segoe UI, sans-serif" font-size="9" font-weight="700">APK</text>
+
+    <!-- Quick Tools List -->
+    <rect x="20" y="314" width="300" height="42" rx="10" fill="#151916" stroke="#29332C"/>
+    <text x="34" y="339" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="12" font-weight="600">WhatsApp Sent &amp; Telegram Cache</text>
+    <text x="306" y="339" text-anchor="end" fill="#71E39A" font-family="Inter, Segoe UI, sans-serif" font-size="12" font-weight="700">3.5 GB</text>
+
+    <rect x="20" y="364" width="300" height="42" rx="10" fill="#151916" stroke="#29332C"/>
+    <text x="34" y="389" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="12" font-weight="600">Similar Photos (dHash) &amp; Cold Files</text>
+    <text x="306" y="389" text-anchor="end" fill="#71E39A" font-family="Inter, Segoe UI, sans-serif" font-size="12" font-weight="700">6.1 GB</text>
+
+    <rect x="20" y="414" width="300" height="38" rx="10" fill="#142B1F" stroke="#10B981" stroke-opacity="0.5"/>
+    <text x="34" y="437" fill="#71E39A" font-family="Inter, Segoe UI, sans-serif" font-size="11" font-weight="700">WorkManager Watchdog Active · Daily Check</text>
+  </g>
+
+  <!-- Right Phone: Spotlight Blur Overlay + Media3 ExoPlayer -->
+  <g transform="translate(532, 34)">
+    <rect width="340" height="472" rx="30" fill="#0B0E0C" stroke="#29332C" stroke-width="3"/>
+    <rect x="128" y="12" width="84" height="6" rx="3" fill="#29332C"/>
+
+    <!-- Blurred Dimmed Backdrop Hint -->
+    <g opacity="0.25">
+      <rect x="20" y="46" width="300" height="58" rx="10" fill="#1E2722"/>
+      <rect x="20" y="380" width="300" height="66" rx="10" fill="#1E2722"/>
+    </g>
+
+    <!-- Spotlight Card -->
+    <rect x="18" y="64" width="304" height="346" rx="16" fill="#151916" stroke="#71E39A" stroke-width="1.8"/>
+
+    <!-- Top Badge Row -->
+    <rect x="34" y="82" width="50" height="20" rx="6" fill="#142B1F"/>
+    <text x="59" y="96" text-anchor="middle" fill="#71E39A" font-family="Inter, Segoe UI, sans-serif" font-size="10" font-weight="700">VIDEO</text>
+    <text x="92" y="96" fill="#F1F5EE" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="700">demo_capture_4k.mkv</text>
+    <text x="34" y="116" fill="#A6B3A8" font-family="Inter, Segoe UI, sans-serif" font-size="10">412.6 MB · Media3 ExoPlayer Inline</text>
+
+    <!-- Video Frame -->
+    <rect x="34" y="130" width="272" height="148" rx="10" fill="#080B09" stroke="#29332C"/>
+    <circle cx="170" cy="204" r="24" fill="#142B1F" stroke="#71E39A" stroke-width="1.5"/>
+    <polygon points="164,193 164,215 182,204" fill="#71E39A"/>
+    <text x="44" y="266" fill="#A6B3A8" font-family="Inter, Segoe UI, sans-serif" font-size="10">HEVC / MKV · Safe Preview Before Delete</text>
+
+    <!-- Seekbar -->
+    <rect x="34" y="294" width="66" height="26" rx="13" fill="#71E39A"/>
+    <text x="67" y="311" text-anchor="middle" fill="#06120A" font-family="Inter, Segoe UI, sans-serif" font-size="11" font-weight="700">Pause</text>
+    <rect x="110" y="305" width="134" height="4" rx="2" fill="#29332C"/>
+    <rect x="110" y="305" width="74" height="4" rx="2" fill="#71E39A"/>
+    <circle cx="184" cy="307" r="6" fill="#71E39A"/>
+    <text x="252" y="311" fill="#A6B3A8" font-family="Inter, Segoe UI, sans-serif" font-size="10">00:18/01:02</text>
+
+    <!-- Divider -->
+    <line x1="34" y1="336" x2="306" y2="336" stroke="#29332C"/>
+
+    <!-- Action Pills -->
+    <rect x="34" y="352" width="108" height="32" rx="16" fill="none" stroke="#71E39A"/>
+    <text x="88" y="372" text-anchor="middle" fill="#71E39A" font-family="Inter, Segoe UI, sans-serif" font-size="10" font-weight="700">Open with App</text>
+
+    <rect x="150" y="352" width="96" height="32" rx="16" fill="none" stroke="#F59E0B"/>
+    <text x="198" y="372" text-anchor="middle" fill="#F59E0B" font-family="Inter, Segoe UI, sans-serif" font-size="10" font-weight="700">Trash (30d)</text>
+
+    <rect x="252" y="352" width="54" height="32" rx="16" fill="#2A1617"/>
+    <text x="279" y="372" text-anchor="middle" fill="#F87171" font-family="Inter, Segoe UI, sans-serif" font-size="10" font-weight="700">Delete</text>
+  </g>
+</svg>

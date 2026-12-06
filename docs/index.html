@@ -56,12 +56,13 @@
       <div class="wrap hero-grid">
         <div>
           <h1>See what’s filling your drive and phone.</h1>
-          <p class="lead">DiskManagement is a free disk space analyzer for Windows 10/11 and Android. Spot large files, preview media in Spotlight, reclaim stale caches, and track storage growth over time.</p>
+          <p class="lead">DiskManagement is a free disk space analyzer for Windows 10/11 and Android. Scan full drives, preview media safely in Spotlight, reclaim stale caches, and track storage growth over time.</p>
           <div class="actions">
-            <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download Latest Release</a>
+            <a class="button primary" id="dl-win" href="https://github.com/vanszas/disk-management/releases/latest">Download Windows (.exe)</a>
+            <a class="button" id="dl-apk" href="https://github.com/vanszas/disk-management/releases/latest">Download Android (.apk)</a>
             <a class="button" href="guide/">Read the guide</a>
           </div>
-          <p class="meta">Windows 10 &amp; 11 portable x64 <code>.exe</code> · Android 8.0+ <code>.apk</code> · In-app auto-updates · MIT licensed</p>
+          <p class="meta" id="dl-meta">v0.3.2 · Windows 10 &amp; 11 portable x64 <code>.exe</code> · Android 8.0+ signed <code>.apk</code> · In-app auto-updates · MIT licensed</p>
         </div>
         <figure>
           <a href="screenshots/overview-dark.png">
@@ -75,7 +76,7 @@
       <div class="wrap feature-grid">
         <div class="copy">
           <h2>Find the folders and cold files using the most space</h2>
-          <p>Scan a drive or folder, filter by Cold Files age (<code>&gt;90d</code>, <code>&gt;180d</code>, <code>&gt;365d</code>), export CSV reports, and drill down from a file list or squarified treemap. Compare saved scans to trace growth over the day, week, or month.</p>
+          <p>Scan drives via multithreaded Win32 or fast NTFS <code>$MFT</code> / USN enumeration (when elevated), filter by Cold Files age (<code>&gt;90d</code>, <code>&gt;180d</code>, <code>&gt;365d</code>), export CSV reports, and drill down from a file list or squarified treemap.</p>
           <a href="guide/#find-large-files">How to find large files and folders</a>
         </div>
         <figure>
@@ -105,25 +106,34 @@
         <p>Check live CPU load, system memory, GPU activity, and dedicated VRAM alongside file-level safety tools across every workflow.</p>
         <div class="split">
           <article><h3>Duplicate files &amp; Similar Photos</h3><p>Compare exact duplicates by SHA-256 and visual near-duplicates by perceptual dHash with one-click <strong>Keep Best</strong> selection.</p></article>
-          <article><h3>Spotlight preview &amp; Shrink Copy</h3><p>Focus selected items over a blurred veil, play video or audio or inspect snippets safely, and compress images or videos without overwriting originals.</p></article>
-          <article><h3>Locked files &amp; Hidden system space</h3><p>Identify which Windows processes hold a file open and inspect system overhead such as page files, hibernation files, and <code>WinSxS</code>.</p></article>
+          <article><h3>Spotlight preview &amp; Shrink Copy</h3><p>Focus selected items over a blurred veil with inline Shell thumbnails, launch video or audio safely, and compress copies without overwriting originals.</p></article>
+          <article><h3>S.M.A.R.T. health, Locked files &amp; Trash Restore</h3><p>Check SSD/NVMe temperature and wear level, detect locked files, inspect <code>WinSxS</code> / <code>hiberfil.sys</code>, and restore Recycle Bin items inside the app.</p></article>
           <article><h3>In-app GitHub auto-updater</h3><p>Both Windows and Android apps check GitHub Releases automatically, verify SHA-256 checksums, and apply updates without manual downloads.</p></article>
         </div>
       </div>
     </section>
     <section class="section" id="android">
       <div class="wrap copy">
-        <h2>DiskManagement for Android</h2>
-        <p>Built with the same Obsidian &amp; Emerald workspace and Rust-backed squarified treemap, tailored for full phone storage inspection.</p>
-        <div class="split">
-          <article><h3>Full storage &amp; multi-volume scan</h3><p>Uses All Files Access (<code>MANAGE_EXTERNAL_STORAGE</code>) with real-time 0–100% progress, <code>files/s</code> speed, ETA, and internal/SD volume switching.</p></article>
-          <article><h3>Spotlight blur &amp; inline media player</h3><p>Blur background views when inspecting a file or folder, play videos and audio inline before deleting, and shrink oversized images.</p></article>
-          <article><h3>Messenger &amp; screenshot cleanup</h3><p>Reclaim space from WhatsApp Sent media, Telegram cache, Old Screenshots (&gt;30 days), Duplicate Files, Similar Photos, and Cold Files.</p></article>
-          <article><h3>Home screen widget &amp; APK self-updater</h3><p>Monitor free storage at a glance from the Obsidian &amp; Emerald home widget and install verified GitHub release APKs directly from the app.</p></article>
+        <div class="feature-grid">
+          <div class="copy">
+            <h2>DiskManagement for Android</h2>
+            <p>Built with the same Obsidian &amp; Emerald workspace, Rust JNI treemap &amp; SHA-256 hashing, Media3 inline playback, daily background Watchdog alerts, and Android 11+ safe 30-day Trash.</p>
+            <div class="actions">
+              <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download APK</a>
+              <a class="button" href="guide/#android">Android setup guide</a>
+            </div>
+          </div>
+          <figure>
+            <a href="screenshots/android-spotlight.svg">
+              <img src="screenshots/android-spotlight.svg" alt="DiskManagement Android screen with Rust JNI squarified treemap and blurred Spotlight Media3 video preview" width="960" height="540" loading="lazy" decoding="async">
+            </a>
+          </figure>
         </div>
-        <div class="actions">
-          <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download Windows &amp; Android</a>
-          <a class="button" href="guide/#android">Android setup guide</a>
+        <div class="split">
+          <article><h3>Full storage &amp; Rust JNI engine</h3><p>Uses All Files Access (<code>MANAGE_EXTERNAL_STORAGE</code>) with real-time 0–100% progress, native Rust SHA-256 hashing, and internal/SD volume switching.</p></article>
+          <article><h3>Spotlight blur &amp; Media3 ExoPlayer</h3><p>Blur background views when inspecting a file, play MKV/HEVC/MP4/OPUS inline with seeking, move media to 30-day Trash, or shrink images.</p></article>
+          <article><h3>Messenger &amp; screenshot cleanup</h3><p>Reclaim space from WhatsApp Sent media, Telegram cache, Old Screenshots (&gt;30 days), Duplicate Files, Similar Photos, and Cold Files.</p></article>
+          <article><h3>Daily Watchdog, widget &amp; signed APK updater</h3><p>Daily WorkManager alerts warn when free space drops below 15%, refresh the home widget, and install signed R8 release APKs directly in-app.</p></article>
         </div>
       </div>
     </section>
@@ -145,5 +155,30 @@
       <a href="https://github.com/vanszas/disk-management/issues">Report an issue</a>
     </div>
   </footer>
+  <script>
+    fetch('https://api.github.com/repos/vanszas/disk-management/releases/latest')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rel) {
+        if (!rel || !rel.assets) return;
+        var win = rel.assets.find(function (a) { return /\.exe$/i.test(a.name); });
+        var apk = rel.assets.find(function (a) { return /\.apk$/i.test(a.name); });
+        var fmt = function (b) { return (b / (1024 * 1024)).toFixed(1) + ' MB'; };
+        if (win) {
+          var elW = document.getElementById('dl-win');
+          elW.href = win.browser_download_url;
+          elW.textContent = 'Download Windows (' + fmt(win.size) + ')';
+        }
+        if (apk) {
+          var elA = document.getElementById('dl-apk');
+          elA.href = apk.browser_download_url;
+          elA.textContent = 'Download Android (' + fmt(apk.size) + ')';
+        }
+        if (rel.tag_name) {
+          document.getElementById('dl-meta').textContent =
+            rel.tag_name + ' · Windows 10/11 portable x64 .exe · Android 8.0+ signed .apk · In-app auto-updates · MIT';
+        }
+      })
+      .catch(function () {});
+  </script>
 </body>
 </html>

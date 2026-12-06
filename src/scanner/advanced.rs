@@ -45,6 +45,29 @@ pub struct ShrinkResult {
     pub new_bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskHealthInfo {
+    pub friendly_name: String,
+    pub media_type: String,
+    pub bus_type: String,
+    pub health_status: String,
+    pub temperature_c: Option<i32>,
+    pub wear_percent: Option<u32>,
+    pub read_errors: u64,
+    pub write_errors: u64,
+    pub power_on_hours: Option<u64>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecycleBinEntry {
+    pub id: String,
+    pub name: String,
+    pub original_parent: PathBuf,
+    pub deleted_label: String,
+    pub raw: trash::TrashItem,
+}
+
 fn should_skip_dev_root(name_lower: &str) -> bool {
     matches!(
         name_lower,
@@ -538,6 +561,114 @@ pub fn export_duplicates_csv(groups: &[DuplicateGroup]) -> Result<PathBuf, Strin
     Ok(out_path)
 }
 
+pub fn parse_disk_health_json(raw: &str) -> Vec<DiskHealthInfo> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let val: serde_json::Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let items: Vec<&serde_json::Value> = match val {
+        serde_json::Value::Array(ref arr) => arr.iter().collect(),
+        serde_json::Value::Object(_) => vec![&val],
+        _ => return Vec::new(),
+    };
+
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let name = v.get("FriendlyName")?.as_str()?.trim().to_owned();
+            if name.is_empty() {
+                return None;
+            }
+            let as_opt_i32 = |k: &str| v.get(k).and_then(|x| x.as_i64()).map(|n| n as i32);
+            let as_opt_u64 = |k: &str| v.get(k).and_then(|x| x.as_u64());
+            Some(DiskHealthInfo {
+                friendly_name: name,
+                media_type: v
+                    .get("MediaType")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("Unknown")
+                    .to_owned(),
+                bus_type: v
+                    .get("BusType")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("Unknown")
+                    .to_owned(),
+                health_status: v
+                    .get("HealthStatus")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("Unknown")
+                    .to_owned(),
+                temperature_c: as_opt_i32("Temperature").filter(|&t| t > 0 && t < 150),
+                wear_percent: as_opt_u64("Wear").map(|w| w.min(100) as u32),
+                read_errors: as_opt_u64("ReadErrorsTotal").unwrap_or(0),
+                write_errors: as_opt_u64("WriteErrorsTotal").unwrap_or(0),
+                power_on_hours: as_opt_u64("PowerOnHours").filter(|&h| h > 0),
+                size_bytes: as_opt_u64("Size").unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+pub fn query_disk_health() -> Vec<DiskHealthInfo> {
+    let ps = "Get-PhysicalDisk | ForEach-Object { \
+        $r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; \
+        [PSCustomObject]@{ \
+            FriendlyName = $_.FriendlyName; \
+            MediaType = [string]$_.MediaType; \
+            BusType = [string]$_.BusType; \
+            HealthStatus = [string]$_.HealthStatus; \
+            Size = [uint64]$_.Size; \
+            Temperature = if ($r) { $r.Temperature } else { $null }; \
+            Wear = if ($r) { $r.Wear } else { $null }; \
+            ReadErrorsTotal = if ($r) { $r.ReadErrorsTotal } else { $null }; \
+            WriteErrorsTotal = if ($r) { $r.WriteErrorsTotal } else { $null }; \
+            PowerOnHours = if ($r) { $r.PowerOnHours } else { $null } \
+        } \
+    } | ConvertTo-Json -Compress";
+    let Ok(out) = Command::new("powershell")
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_disk_health_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn list_recycle_bin(limit: usize) -> Result<Vec<RecycleBinEntry>, String> {
+    let mut items =
+        trash::os_limited::list().map_err(|e| format!("Failed reading Recycle Bin: {e}"))?;
+    items.sort_by(|a, b| b.time_deleted.cmp(&a.time_deleted));
+    Ok(items
+        .into_iter()
+        .take(limit.max(1))
+        .map(|raw| {
+            let deleted_label = chrono::DateTime::from_timestamp(raw.time_deleted, 0)
+                .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_else(|| "Unknown".to_owned());
+            RecycleBinEntry {
+                id: raw.id.to_string_lossy().into_owned(),
+                name: raw.name.to_string_lossy().into_owned(),
+                original_parent: raw.original_parent.clone(),
+                deleted_label,
+                raw,
+            }
+        })
+        .collect())
+}
+
+pub fn restore_recycle_item(item: trash::TrashItem) -> Result<(), String> {
+    trash::os_limited::restore_all(std::iter::once(item))
+        .map_err(|e| format!("Restore failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +709,22 @@ mod tests {
         assert!(found[0].size_bytes >= 11 * 1024 * 1024);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_disk_health_json_single_and_array() {
+        let single = r#"{"FriendlyName":"Samsung SSD 990 PRO","MediaType":"SSD","BusType":"NVMe","HealthStatus":"Healthy","Size":1000204886016,"Temperature":41,"Wear":2,"ReadErrorsTotal":0,"WriteErrorsTotal":0,"PowerOnHours":420}"#;
+        let parsed = parse_disk_health_json(single);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].temperature_c, Some(41));
+        assert_eq!(parsed[0].wear_percent, Some(2));
+        assert_eq!(parsed[0].power_on_hours, Some(420));
+
+        let arr = r#"[{"FriendlyName":"Drive A","HealthStatus":"Healthy","Temperature":null},{"FriendlyName":"Drive B","HealthStatus":"Warning","Temperature":68,"Wear":85}]"#;
+        let parsed_arr = parse_disk_health_json(arr);
+        assert_eq!(parsed_arr.len(), 2);
+        assert_eq!(parsed_arr[0].temperature_c, None);
+        assert_eq!(parsed_arr[1].health_status, "Warning");
+        assert_eq!(parsed_arr[1].wear_percent, Some(85));
     }
 }

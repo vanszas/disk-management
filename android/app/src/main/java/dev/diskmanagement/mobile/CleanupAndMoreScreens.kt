@@ -245,6 +245,7 @@ internal fun MoreScreen(
     updateTotal: Long = 0L,
     stagedApk: File? = null,
     canInstallApks: Boolean = true,
+    watchdogEnabled: Boolean = false,
     onChangeGoalGb: (Int) -> Unit,
     onLoadApps: () -> Unit,
     onBatchDelete: (List<Entry>, String) -> Unit,
@@ -253,6 +254,8 @@ internal fun MoreScreen(
     onRequestAllFilesAccess: () -> Unit,
     onToggleTheme: (Boolean) -> Unit,
     onToggleFocusBar: (Boolean) -> Unit,
+    onToggleWatchdog: (Boolean) -> Unit = {},
+    onRunWatchdogNow: () -> Unit = {},
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit = {},
     onCancelUpdateDownload: () -> Unit = {},
@@ -543,6 +546,34 @@ internal fun MoreScreen(
                                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.primary)
                                 )
                             }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Daily Storage Watchdog", color = c.fg, fontSize = 13.sp)
+                                    Text(
+                                        "Check storage daily in background (<15% free or bloat spikes >500 MB) and refresh Home Widget.",
+                                        color = c.dim,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = watchdogEnabled,
+                                    onCheckedChange = onToggleWatchdog,
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.primary)
+                                )
+                            }
+                            if (watchdogEnabled) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = onRunWatchdogNow,
+                                    border = BorderStroke(1.dp, c.border),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) { Text("Run Watchdog Check Now", color = c.fg, fontSize = 11.sp) }
+                            }
                         }
                     }
 
@@ -552,7 +583,7 @@ internal fun MoreScreen(
                                 DmLogo(36.dp)
                                 Column {
                                     Text("DiskManagement Android", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Text("v0.3.1 · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
+                                    Text("v0.3.2 · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -650,7 +681,7 @@ internal fun MoreScreen(
     }
 
     if (showChangelog) {
-        var ver by remember { mutableStateOf("v0.3.1") }
+        var ver by remember { mutableStateOf("v0.3.2") }
         AlertDialog(
             onDismissRequest = { showChangelog = false },
             containerColor = c.surface,
@@ -660,21 +691,21 @@ internal fun MoreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("v0.3.1", "v0.3.0", "v0.2.0").forEach { v ->
+                        listOf("v0.3.2", "v0.3.1", "v0.3.0").forEach { v ->
                             PillChip(v, selected = ver == v, onClick = { ver = v })
                         }
                     }
                     when (ver) {
+                        "v0.3.2" -> Text(
+                            "• Media3 ExoPlayer in Spotlight (MKV/HEVC/MP4/OPUS/FLAC)\n• Native Rust JNI SHA-256 fast duplicate hashing\n• Daily Background Storage Watchdog (WorkManager) & notifications\n• Android 11+ safe 30-day MediaStore Trash option\n• Signed R8 release APK & direct in-app updater",
+                            fontSize = 12.sp
+                        )
                         "v0.3.1" -> Text(
                             "• Full Android storage scan (All Files Access) + real-time %, files/s & ETA\n• Responsive phones & wide screens (Obsidian & Emerald)\n• Windows-matching adaptive launcher icon\n• Batch Keep Newest Duplicates + Heavy Files multi-delete\n• Usage Growth, Bloat Spikes, Space Goal, Installed Apps & Action History",
                             fontSize = 12.sp
                         )
-                        "v0.3.0" -> Text(
-                            "• Squarified Treemap with Coral/Amber/Blue/Slate color legend\n• Tray Quick Actions, Live Disk/Network I/O, Keyboard Focus Bar\n• Bloat Spike Detection & Explorer context menu (Windows)",
-                            fontSize = 12.sp
-                        )
                         else -> Text(
-                            "• Bento telemetry dashboard, Dark/Light theme, Usage Growth chart, and GitHub updater.",
+                            "• Squarified Treemap with Coral/Amber/Blue/Slate color legend\n• Tray Quick Actions, Live Disk/Network I/O, Keyboard Focus Bar\n• Bloat Spike Detection & Explorer context menu (Windows)",
                             fontSize = 12.sp
                         )
                     }

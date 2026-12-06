@@ -87,6 +87,9 @@ pub struct SpotlightTarget {
     pub confirm_recycle: bool,
     pub shrink_busy: bool,
     shrink_result: Arc<Mutex<Option<Result<crate::scanner::advanced::ShrinkResult, String>>>>,
+    thumb_pending: Arc<Mutex<Option<Option<egui::ColorImage>>>>,
+    thumb_loaded: bool,
+    thumb_texture: Option<egui::TextureHandle>,
 }
 
 impl SpotlightTarget {
@@ -131,6 +134,21 @@ impl SpotlightTarget {
             }
         }
 
+        let thumb_pending = Arc::new(Mutex::new(None));
+        let want_thumb = !is_folder
+            && matches!(kind, MediaKind::Image | MediaKind::Video | MediaKind::Document)
+            && path.is_file();
+        if want_thumb {
+            let p = path.clone();
+            let slot = Arc::clone(&thumb_pending);
+            std::thread::spawn(move || {
+                let img = load_shell_thumbnail(&p, 512, 320);
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(img);
+                }
+            });
+        }
+
         Self {
             path,
             name,
@@ -144,8 +162,127 @@ impl SpotlightTarget {
             confirm_recycle: false,
             shrink_busy: false,
             shrink_result: Arc::new(Mutex::new(None)),
+            thumb_pending,
+            thumb_loaded: !want_thumb,
+            thumb_texture: None,
         }
     }
+}
+
+/// Loads a cached Windows Explorer shell thumbnail (`IShellItemImageFactory`) into an `egui::ColorImage`.
+pub fn load_shell_thumbnail(path: &Path, max_w: i32, max_h: i32) -> Option<egui::ColorImage> {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+        SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
+    };
+    use windows::core::HSTRING;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+        GetDIBits, GetObjectW, ReleaseDC,
+    };
+
+    if !path.exists() {
+        return None;
+    }
+
+    let hpath = HSTRING::from(path.as_os_str());
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _com = ComGuard(com_hr.is_ok());
+
+    let factory: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(&hpath, None) }.ok()?;
+    let size = SIZE {
+        cx: max_w.max(32),
+        cy: max_h.max(32),
+    };
+    let hbmp_wrap = unsafe { factory.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK) }
+        .or_else(|_| unsafe { factory.GetImage(size, SIIGBF_RESIZETOFIT) })
+        .ok()?;
+
+    let hbmp = hbmp_wrap.0 as windows_sys::Win32::Graphics::Gdi::HBITMAP;
+    if hbmp.is_null() {
+        return None;
+    }
+    struct BmpGuard(windows_sys::Win32::Graphics::Gdi::HBITMAP);
+    impl Drop for BmpGuard {
+        fn drop(&mut self) {
+            unsafe {
+                DeleteObject(self.0.cast());
+            }
+        }
+    }
+    let _bmp_guard = BmpGuard(hbmp);
+
+    let mut bmp: BITMAP = unsafe { std::mem::zeroed() };
+    let got = unsafe {
+        GetObjectW(
+            hbmp.cast(),
+            std::mem::size_of::<BITMAP>() as i32,
+            (&mut bmp as *mut BITMAP).cast(),
+        )
+    };
+    if got == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
+        return None;
+    }
+    let w = bmp.bmWidth as usize;
+    let h = bmp.bmHeight as usize;
+
+    let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
+    bmi.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: bmp.bmWidth,
+        biHeight: -bmp.bmHeight,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..unsafe { std::mem::zeroed() }
+    };
+
+    let mut rgba = vec![0u8; w * h * 4];
+    let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+    if hdc.is_null() {
+        return None;
+    }
+    let scan_lines = unsafe {
+        GetDIBits(
+            hdc,
+            hbmp,
+            0,
+            h as u32,
+            rgba.as_mut_ptr().cast(),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    unsafe { ReleaseDC(std::ptr::null_mut(), hdc) };
+    if scan_lines == 0 {
+        return None;
+    }
+
+    let mut all_alpha_zero = true;
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        if px[3] != 0 {
+            all_alpha_zero = false;
+        }
+    }
+    if all_alpha_zero {
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+
+    Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
 }
 
 fn read_text_snippet(path: &Path, limit: usize) -> Option<String> {
@@ -192,6 +329,21 @@ pub fn render_spotlight_overlay(
             }
             Err(e) => e,
         });
+    }
+
+    if !target.thumb_loaded
+        && let Ok(mut guard) = target.thumb_pending.try_lock()
+        && let Some(maybe_img) = guard.take()
+    {
+        target.thumb_loaded = true;
+        if let Some(color_img) = maybe_img {
+            target.thumb_texture = Some(ctx.load_texture(
+                format!("dm_thumb_{}", target.path.display()),
+                color_img,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        ctx.request_repaint();
     }
 
     let screen = ctx.content_rect();
@@ -328,6 +480,28 @@ pub fn render_spotlight_overlay(
                             }
                         });
                     } else {
+                        if let Some(ref tex) = target.thumb_texture {
+                            card_frame().show(ui, |ui| {
+                                let [tw, th] = tex.size();
+                                let max_w = (card_w - 28.0).min(420.0);
+                                let max_h = 200.0;
+                                let scale = (max_w / tw.max(1) as f32).min(max_h / th.max(1) as f32).min(1.0);
+                                let draw_size = egui::vec2((tw as f32) * scale, (th as f32) * scale);
+                                ui.vertical_centered(|ui| {
+                                    ui.add(
+                                        egui::Image::new((tex.id(), draw_size))
+                                            .corner_radius(CornerRadius::same(8)),
+                                    );
+                                });
+                            });
+                        } else if !target.thumb_loaded {
+                            ui.label(
+                                RichText::new("Loading inline preview thumbnail...")
+                                    .size(11.0)
+                                    .color(text_dim()),
+                            );
+                        }
+
                         egui::Frame::new()
                             .fill(accent_subtle())
                             .stroke(Stroke::new(1.0, c.border))

@@ -1,7 +1,7 @@
 use crate::actions::{open_in_explorer, pick_file_dialog, pick_folder_dialog};
 use crate::models::format_bytes;
 use crate::scanner::{
-    advanced::{self, StaleArtifact, SystemSpaceItem},
+    advanced::{self, DiskHealthInfo, RecycleBinEntry, StaleArtifact, SystemSpaceItem},
     locksmith::{self, LockingProcess},
     ram::terminate_process_safe,
     wsl::{self, VhdxDisk},
@@ -43,6 +43,19 @@ pub struct SystemToolsView {
 
     sys_space: Vec<SystemSpaceItem>,
     sys_space_loaded: bool,
+
+    disk_health: Vec<DiskHealthInfo>,
+    disk_health_loaded: bool,
+    disk_health_busy: bool,
+    disk_health_rx: Option<Receiver<Vec<DiskHealthInfo>>>,
+
+    recycle_entries: Vec<RecycleBinEntry>,
+    recycle_loaded: bool,
+    recycle_busy: bool,
+    recycle_filter: String,
+    recycle_status: Option<String>,
+    recycle_rx: Option<Receiver<Result<Vec<RecycleBinEntry>, String>>>,
+    restore_rx: Option<Receiver<(String, Result<(), String>)>>,
 }
 
 impl Default for SystemToolsView {
@@ -72,6 +85,17 @@ impl Default for SystemToolsView {
             stale_rx: None,
             sys_space: Vec::new(),
             sys_space_loaded: false,
+            disk_health: Vec::new(),
+            disk_health_loaded: false,
+            disk_health_busy: false,
+            disk_health_rx: None,
+            recycle_entries: Vec::new(),
+            recycle_loaded: false,
+            recycle_busy: false,
+            recycle_filter: String::new(),
+            recycle_status: None,
+            recycle_rx: None,
+            restore_rx: None,
         }
     }
 }
@@ -184,6 +208,63 @@ impl SystemToolsView {
             ));
             self.stale_artifacts = list;
         }
+        if let Some(ref rx) = self.disk_health_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.disk_health_rx = None;
+            self.disk_health_busy = false;
+            self.disk_health_loaded = true;
+            self.disk_health = list;
+        }
+        if let Some(ref rx) = self.recycle_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.recycle_rx = None;
+            self.recycle_busy = false;
+            self.recycle_loaded = true;
+            match res {
+                Ok(list) => {
+                    self.recycle_status = Some(format!("Loaded {} item(s) from Recycle Bin.", list.len()));
+                    self.recycle_entries = list;
+                }
+                Err(e) => self.recycle_status = Some(e),
+            }
+        }
+        if let Some(ref rx) = self.restore_rx
+            && let Ok((restored_id, res)) = rx.try_recv()
+        {
+            self.restore_rx = None;
+            self.recycle_busy = false;
+            match res {
+                Ok(()) => {
+                    self.recycle_entries.retain(|e| e.id != restored_id);
+                    self.recycle_status = Some("Restored item back to its original folder.".to_string());
+                }
+                Err(e) => self.recycle_status = Some(e),
+            }
+        }
+    }
+
+    fn start_disk_health_scan(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        self.disk_health_rx = Some(rx);
+        self.disk_health_busy = true;
+        let ctx_c = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(advanced::query_disk_health());
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn start_recycle_scan(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        self.recycle_rx = Some(rx);
+        self.recycle_busy = true;
+        let ctx_c = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(advanced::list_recycle_bin(80));
+            ctx_c.request_repaint();
+        });
     }
 
     pub fn render(&mut self, ui: &mut egui::Ui) {
@@ -192,6 +273,9 @@ impl SystemToolsView {
 
         if !self.vhdx_loaded && self.vhdx_rx.is_none() {
             self.start_vhdx_scan(&ctx);
+        }
+        if !self.disk_health_loaded && self.disk_health_rx.is_none() {
+            self.start_disk_health_scan(&ctx);
         }
 
         egui::ScrollArea::vertical()
@@ -603,6 +687,163 @@ impl SystemToolsView {
                             }
                             ui.label(RichText::new(item.note).size(11.0).color(text_dim()))
                                 .on_hover_text(item.path.display().to_string());
+                        });
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 5: SSD / NVMe Health (S.M.A.R.T.)
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Physical Disk & NVMe Health (S.M.A.R.T.)")
+                                .size(13.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        let lbl = if self.disk_health_busy { "Checking..." } else { "Refresh Health" };
+                        if ui.add_enabled(!self.disk_health_busy, egui::Button::new(lbl).small()).clicked() {
+                            self.start_disk_health_scan(&ctx);
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Live storage health, wear level, temperature, and error counters from Windows Storage Reliability.")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    if self.disk_health.is_empty() {
+                        ui.label(
+                            RichText::new(if self.disk_health_busy {
+                                "Querying physical drives..."
+                            } else {
+                                "No physical disk counters returned."
+                            })
+                            .size(11.5)
+                            .color(text_dim()),
+                        );
+                    } else {
+                        for d in &self.disk_health {
+                            let h_col = if d.health_status.eq_ignore_ascii_case("Healthy") {
+                                status_safe()
+                            } else if d.health_status.eq_ignore_ascii_case("Warning") {
+                                status_warn()
+                            } else {
+                                status_crit()
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&d.friendly_name).strong().color(text_primary()));
+                                ui.label(RichText::new(format!("[{}]", d.health_status)).size(11.5).strong().color(h_col));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {} · {}",
+                                        d.media_type,
+                                        d.bus_type,
+                                        format_bytes(d.size_bytes)
+                                    ))
+                                    .size(11.5)
+                                    .color(text_muted()),
+                                );
+                                if let Some(t) = d.temperature_c {
+                                    let t_col = if t >= 65 { status_crit() } else if t >= 52 { status_warn() } else { status_safe() };
+                                    ui.label(RichText::new(format!("{t}°C")).monospace().size(11.5).color(t_col));
+                                }
+                                if let Some(w) = d.wear_percent {
+                                    ui.label(RichText::new(format!("Wear {w}%")).monospace().size(11.5).color(text_muted()));
+                                }
+                                if let Some(hrs) = d.power_on_hours {
+                                    ui.label(RichText::new(format!("{hrs}h on")).monospace().size(11.0).color(text_dim()));
+                                }
+                                if d.read_errors > 0 || d.write_errors > 0 {
+                                    ui.label(
+                                        RichText::new(format!("Err R:{} W:{}", d.read_errors, d.write_errors))
+                                            .size(11.0)
+                                            .color(status_crit()),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 6: In-App Recycle Bin & Restore
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("In-App Recycle Bin & Restore")
+                                .size(13.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        let lbl = if self.recycle_busy {
+                            "Loading..."
+                        } else if self.recycle_loaded {
+                            "Refresh Trash"
+                        } else {
+                            "Load Recycle Bin"
+                        };
+                        if ui.add_enabled(!self.recycle_busy, egui::Button::new(lbl).small()).clicked() {
+                            self.start_recycle_scan(&ctx);
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Inspect recently recycled files or folders and restore them directly to their original location.")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    if self.recycle_loaded {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Filter:").size(11.5).color(text_dim()));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.recycle_filter)
+                                    .hint_text("Filter recycled items...")
+                                    .desired_width(220.0),
+                            );
+                        });
+                    }
+                    if let Some(ref s) = self.recycle_status {
+                        ui.label(RichText::new(s).size(11.5).color(status_safe()));
+                    }
+                    let q = self.recycle_filter.trim().to_ascii_lowercase();
+                    let visible: Vec<RecycleBinEntry> = self
+                        .recycle_entries
+                        .iter()
+                        .filter(|e| {
+                            q.is_empty()
+                                || e.name.to_ascii_lowercase().contains(&q)
+                                || e.original_parent.display().to_string().to_ascii_lowercase().contains(&q)
+                        })
+                        .take(25)
+                        .cloned()
+                        .collect();
+                    for item in visible {
+                        ui.push_id(&item.id, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&item.name).strong().color(text_primary()));
+                                ui.label(RichText::new(&item.deleted_label).size(11.0).monospace().color(text_dim()));
+                                if ui.add_enabled(!self.recycle_busy, egui::Button::new("Restore").small()).clicked() {
+                                    let id = item.id.clone();
+                                    let raw = item.raw.clone();
+                                    let (tx, rx) = mpsc::channel();
+                                    self.restore_rx = Some(rx);
+                                    self.recycle_busy = true;
+                                    let ctx_c = ctx.clone();
+                                    thread::spawn(move || {
+                                        let _ = tx.send((id, advanced::restore_recycle_item(raw)));
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            });
+                            ui.label(
+                                RichText::new(format!("Original: {}", item.original_parent.display()))
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(text_dim()),
+                            );
                         });
                     }
                 });

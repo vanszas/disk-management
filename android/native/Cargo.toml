@@ -7,6 +7,9 @@ publish = false
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[dependencies]
+sha2 = "0.10"
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21", default-features = false }
 

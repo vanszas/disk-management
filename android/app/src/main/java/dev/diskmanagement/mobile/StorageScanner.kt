@@ -24,6 +24,18 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+internal object NativeCore {
+    private val loaded = runCatching {
+        System.loadLibrary("disk_mobile_core")
+        true
+    }.getOrDefault(false)
+
+    fun sha256Hex(path: String): String? = if (loaded) runCatching { sha256File(path) }.getOrNull() else null
+
+    @JvmStatic external fun sha256File(path: String): String?
+    @JvmStatic external fun walkDirTsv(root: String, maxEntries: Int): String?
+}
+
 internal data class DeviceTelemetry(
     val totalBytes: Long,
     val freeBytes: Long,
@@ -305,19 +317,24 @@ internal class LocalStorageScanner(private val rootDir: File) {
                 currentCoroutineContext().ensureActive()
                 try {
                     val file = File(entry.path!!)
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var bytes = 0L
-                    file.inputStream().use { input ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            digest.update(buffer, 0, count)
-                            bytes += count
+                    val hash = if (file.isFile && (entry.size == null || file.length() == entry.size)) {
+                        NativeCore.sha256Hex(file.absolutePath) ?: run {
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            var bytes = 0L
+                            file.inputStream().use { input ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    digest.update(buffer, 0, count)
+                                    bytes += count
+                                }
+                            }
+                            if (entry.size != null && bytes != entry.size) null
+                            else android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP)
                         }
-                    }
-                    if (bytes == entry.size) {
-                        val hash = android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP)
+                    } else null
+                    if (hash != null) {
                         matching.getOrPut(hash) { arrayListOf() }.add(entry)
                     } else skipped++
                 } catch (_: Exception) {

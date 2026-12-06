@@ -1,14 +1,21 @@
 package dev.diskmanagement.mobile
 
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -42,6 +49,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (settings.getBoolean(StorageWatchdogWorker.KEY_WATCHDOG_ENABLED, false)) {
+            StorageWatchdogWorker.scheduleDailyWatchdog(this, true)
+        }
         setContent {
             var lightMode by remember { mutableStateOf(settings.getBoolean("light_mode", false)) }
             DiskManagementTheme(lightMode = lightMode) {
@@ -76,6 +86,10 @@ class MainActivity : ComponentActivity() {
 
         var telemetry by remember { mutableStateOf(readDeviceTelemetry(this@MainActivity, activeRootDir())) }
         var focusBarEnabled by remember { mutableStateOf(settings.getBoolean("focus_bar", true)) }
+        var watchdogEnabled by remember {
+            mutableStateOf(settings.getBoolean(StorageWatchdogWorker.KEY_WATCHDOG_ENABLED, false))
+        }
+        var pendingTrashEntry by remember { mutableStateOf<Entry?>(null) }
         var goalFreeGb by remember { mutableIntStateOf(settings.getInt("goal_free_gb", 20)) }
 
         var safRoot by remember { mutableStateOf(settings.getString("tree", null)?.let(Uri::parse)) }
@@ -488,6 +502,42 @@ class MainActivity : ComponentActivity() {
             checkUpdates(silent = true)
         }
 
+        val notifPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { _ ->
+            StorageWatchdogWorker.scheduleDailyWatchdog(this@MainActivity, watchdogEnabled)
+        }
+
+        val trashLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartIntentSenderForResult()
+        ) { res ->
+            val trashed = pendingTrashEntry
+            pendingTrashEntry = null
+            if (res.resultCode == Activity.RESULT_OK && trashed != null) {
+                history = historyStore.append("Moved ${trashed.name} to Trash", 1, trashed.total)
+                refreshDeviceState()
+                scanStatus = "Moved ${trashed.name} to 30-day Trash."
+                if (activeSourceIsFull && hasAllFilesAccess && !busy) {
+                    startFullScan()
+                }
+            }
+        }
+
+        fun trashMediaEntry(entry: Entry): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+            val path = entry.path ?: return false
+            val uri = resolveMediaStoreUri(this@MainActivity, java.io.File(path)) ?: return false
+            return runCatching {
+                pendingTrashEntry = entry
+                val sender = MediaStore.createTrashRequest(contentResolver, listOf(uri), true).intentSender
+                trashLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                true
+            }.getOrElse {
+                pendingTrashEntry = null
+                false
+            }
+        }
+
         var review by remember { mutableStateOf<Entry?>(null) }
 
         BackHandler(enabled = review != null || (tab == NavTab.USAGE && (backStack.isNotEmpty() || folder > 0)) || tab != NavTab.OVERVIEW) {
@@ -537,7 +587,7 @@ class MainActivity : ComponentActivity() {
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        StatusPill("v0.3.1", c.primarySubtle, c.primary)
+                                        StatusPill("v0.3.2", c.primarySubtle, c.primary)
                                     }
                                     Text(
                                         telemetry.deviceModel,
@@ -726,6 +776,7 @@ class MainActivity : ComponentActivity() {
                         updateTotal = updateTotal,
                         stagedApk = stagedApk,
                         canInstallApks = canInstallApks,
+                        watchdogEnabled = watchdogEnabled,
                         onChangeGoalGb = { gb ->
                             goalFreeGb = gb
                             settings.edit().putInt("goal_free_gb", gb).apply()
@@ -739,6 +790,20 @@ class MainActivity : ComponentActivity() {
                         onToggleFocusBar = { enabled ->
                             focusBarEnabled = enabled
                             settings.edit().putBoolean("focus_bar", enabled).apply()
+                        },
+                        onToggleWatchdog = { enabled ->
+                            watchdogEnabled = enabled
+                            settings.edit().putBoolean(StorageWatchdogWorker.KEY_WATCHDOG_ENABLED, enabled).apply()
+                            StorageWatchdogWorker.scheduleDailyWatchdog(this@MainActivity, enabled)
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        onRunWatchdogNow = {
+                            StorageWatchdogWorker.runWatchdogCheckNow(this@MainActivity)
+                            scanStatus = "Triggered background watchdog check & widget refresh."
                         },
                         onCheckUpdates = { checkUpdates(silent = false) },
                         onDownloadUpdate = ::startApkDownload,
@@ -781,7 +846,8 @@ class MainActivity : ComponentActivity() {
                             if (!busy && !duplicateBusy && !deleting) {
                                 batchDeleteItems(listOf(target), "Deleted ${target.name}")
                             }
-                        }
+                        },
+                        onTrashMedia = ::trashMediaEntry
                     )
                 }
             }

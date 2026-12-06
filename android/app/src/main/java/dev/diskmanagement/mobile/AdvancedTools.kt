@@ -1,12 +1,15 @@
 package dev.diskmanagement.mobile
 
+import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
+import android.provider.MediaStore
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -278,4 +281,25 @@ internal fun exportAuditReport(
     }
     jsonFile.writeText(jsonObj.toString(2))
     csvFile
+}.getOrNull()
+
+internal fun resolveMediaStoreUri(context: Context, file: File): Uri? = runCatching {
+    val path = file.absolutePath
+    val ext = file.extension.lowercase(Locale.US)
+    val contentUri = when (ext) {
+        "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "dng" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        "mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v", "ts" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        else -> return@runCatching null
+    }
+    val proj = arrayOf(MediaStore.MediaColumns._ID)
+    @Suppress("DEPRECATION")
+    val sel = "${MediaStore.MediaColumns.DATA}=?"
+    context.contentResolver.query(contentUri, proj, sel, arrayOf(path), null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val id = cursor.getLong(0)
+            return@runCatching ContentUris.withAppendedId(contentUri, id)
+        }
+    }
+    null
 }.getOrNull()

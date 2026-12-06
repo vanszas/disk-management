@@ -1,4 +1,79 @@
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
 type Rect = [f32; 4];
+
+pub fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+pub fn walk_dir_tsv(root: &Path, max_entries: usize) -> String {
+    let mut out = String::new();
+    if !root.exists() {
+        return out;
+    }
+    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    queue.push_back(root.to_path_buf());
+    let mut count = 0usize;
+
+    while let Some(dir) = queue.pop_front() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in rd.flatten() {
+            if count >= max_entries {
+                return out;
+            }
+            let path = item.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let is_dir = meta.is_dir();
+            let size = if is_dir { 0 } else { meta.len() };
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let p_str = path.to_string_lossy().replace(['\t', '\n', '\r'], " ");
+            use std::fmt::Write;
+            let _ = writeln!(
+                out,
+                "{p_str}\t{size}\t{mtime_ms}\t{}",
+                if is_dir { 1 } else { 0 }
+            );
+            count += 1;
+            if is_dir {
+                queue.push_back(path);
+            }
+        }
+    }
+    out
+}
 
 pub fn layout(weights: &[i64]) -> Vec<Rect> {
     let mut result = vec![[0.0; 4]; weights.len()];
@@ -45,9 +120,11 @@ fn split(entries: &[(usize, i64)], rect: Rect, result: &mut [Rect]) {
 mod bridge {
     use jni::{
         JNIEnv,
-        objects::{JClass, JLongArray},
-        sys::jfloatArray,
+        objects::{JClass, JLongArray, JString},
+        sys::{jfloatArray, jstring},
     };
+    use std::path::Path;
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_diskmanagement_mobile_Treemap_layout(
         env: JNIEnv<'_>,
@@ -64,6 +141,39 @@ mod bridge {
         })();
         result.unwrap_or(std::ptr::null_mut())
     }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_diskmanagement_mobile_NativeCore_sha256File(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        path: JString<'_>,
+    ) -> jstring {
+        let res = (|| -> Result<jstring, jni::errors::Error> {
+            let jstr = env.get_string(&path)?;
+            let p = Path::new(jstr.to_str().unwrap_or_default());
+            match super::sha256_file_hex(p) {
+                Ok(hex) => Ok(env.new_string(hex)?.into_raw()),
+                Err(_) => Ok(std::ptr::null_mut()),
+            }
+        })();
+        res.unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_diskmanagement_mobile_NativeCore_walkDirTsv(
+        mut env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        root: JString<'_>,
+        max_entries: i32,
+    ) -> jstring {
+        let res = (|| -> Result<jstring, jni::errors::Error> {
+            let jstr = env.get_string(&root)?;
+            let p = Path::new(jstr.to_str().unwrap_or_default());
+            let out = super::walk_dir_tsv(p, max_entries.max(1) as usize);
+            Ok(env.new_string(out)?.into_raw())
+        })();
+        res.unwrap_or(std::ptr::null_mut())
+    }
 }
 
 #[test]
@@ -74,4 +184,23 @@ fn test_area_and_empty() {
         assert!((tile[2] * tile[3] - expected).abs() < 0.0001);
         assert!(tile[0] + tile[2] <= 1.0001 && tile[1] + tile[3] <= 1.0001);
     }
+}
+
+#[test]
+fn test_sha256_and_walk_tsv() {
+    let dir = std::env::temp_dir().join(format!("dm-jni-test-{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let sample = dir.join("hello.txt");
+    fs::write(&sample, b"abc").unwrap();
+
+    let hex = sha256_file_hex(&sample).unwrap();
+    assert_eq!(
+        hex,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    let tsv = walk_dir_tsv(&dir, 100);
+    assert!(tsv.contains("hello.txt\t3\t"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

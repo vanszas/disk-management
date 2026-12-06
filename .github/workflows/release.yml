@@ -122,7 +122,17 @@ jobs:
 
       - name: Build Android APK
         shell: pwsh
-        run: ./android/build-android.ps1
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_B64)) {
+            $ksBytes = [Convert]::FromBase64String($env:ANDROID_KEYSTORE_B64)
+            [System.IO.File]::WriteAllBytes("android/release.keystore", $ksBytes)
+          }
+          ./android/build-android.ps1 -ReleaseApk
 
       - name: Stage APK and SHA256SUMS-android.txt
         id: stage_apk
@@ -134,7 +144,7 @@ jobs:
             $cargoToml = Get-Content -Path "Cargo.toml" -Raw
             if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') { $tag = "v$($Matches[1])" }
           }
-          $apk = "android/app/build/outputs/apk/debug/app-debug.apk"
+          $apk = "android/app/build/outputs/apk/release/app-release.apk"
           if (-not (Test-Path $apk)) { throw "APK missing at $apk" }
           New-Item -ItemType Directory -Path "dist" -Force | Out-Null
           $assetName = "disk-management-$tag-android.apk"
