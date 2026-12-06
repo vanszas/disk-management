@@ -156,16 +156,30 @@ fn known_targets() -> Vec<KnownTarget> {
         targets.push(KnownTarget {
             name: "Google Chrome Cache",
             category: "Browser Cache",
-            path: la.join(r"Google\Chrome\User Data\Default\Cache"),
+            path: la.join(r"Google\Chrome\User Data\Default\Cache\Cache_Data"),
             risk: JunkRisk::Safe,
             description: "Chrome web cache",
         });
         targets.push(KnownTarget {
+            name: "Google Chrome Code Cache",
+            category: "Browser Cache",
+            path: la.join(r"Google\Chrome\User Data\Default\Code Cache"),
+            risk: JunkRisk::Safe,
+            description: "Chrome compiled JavaScript & WASM cache",
+        });
+        targets.push(KnownTarget {
             name: "Microsoft Edge Cache",
             category: "Browser Cache",
-            path: la.join(r"Microsoft\Edge\User Data\Default\Cache"),
+            path: la.join(r"Microsoft\Edge\User Data\Default\Cache\Cache_Data"),
             risk: JunkRisk::Safe,
             description: "Edge web cache",
+        });
+        targets.push(KnownTarget {
+            name: "Brave Browser Cache",
+            category: "Browser Cache",
+            path: la.join(r"BraveSoftware\Brave-Browser\User Data\Default\Cache\Cache_Data"),
+            risk: JunkRisk::Safe,
+            description: "Brave web cache",
         });
         targets.push(KnownTarget {
             name: "pip Cache",
@@ -233,6 +247,80 @@ fn known_targets() -> Vec<KnownTarget> {
             risk: JunkRisk::Safe,
             description: "Adobe Common media peak & conformed audio cache",
         });
+        targets.push(KnownTarget {
+            name: "Discord Web & Code Cache",
+            category: "App Cache",
+            path: ad.join(r"discord\Cache\Cache_Data"),
+            risk: JunkRisk::Safe,
+            description: "Discord cached media thumbnails & embeds (keeps logins)",
+        });
+        targets.push(KnownTarget {
+            name: "Discord GPU & Code Cache",
+            category: "App Cache",
+            path: ad.join(r"discord\Code Cache"),
+            risk: JunkRisk::Safe,
+            description: "Discord Chromium code cache",
+        });
+    }
+
+    let steam_candidates = [
+        PathBuf::from(r"C:\Program Files (x86)\Steam"),
+        PathBuf::from(r"D:\Steam"),
+        PathBuf::from(r"D:\SteamLibrary"),
+    ];
+    for steam_root in steam_candidates {
+        if steam_root.exists() {
+            targets.push(KnownTarget {
+                name: "Steam HTTP & UI Cache",
+                category: "Game Launcher Cache",
+                path: steam_root.join(r"appcache\httpcache"),
+                risk: JunkRisk::Safe,
+                description: "Steam storefront browser cache",
+            });
+            targets.push(KnownTarget {
+                name: "Steam Shader Cache",
+                category: "Game Launcher Cache",
+                path: steam_root.join(r"steamapps\shadercache"),
+                risk: JunkRisk::Review,
+                description: "Pre-compiled Vulkan/DX shaders (next game launch may re-compile shaders)",
+            });
+            targets.push(KnownTarget {
+                name: "Steam Staging Downloads",
+                category: "Game Launcher Cache",
+                path: steam_root.join(r"steamapps\downloading"),
+                risk: JunkRisk::Review,
+                description: "Interrupted or temporary Steam patch downloads",
+            });
+        }
+    }
+
+    if let Some(ref la) = local_app {
+        let epic_web = la.join(r"EpicGamesLauncher\Saved\webcache_4430");
+        if epic_web.exists() {
+            targets.push(KnownTarget {
+                name: "Epic Games Web Cache",
+                category: "Game Launcher Cache",
+                path: epic_web,
+                risk: JunkRisk::Safe,
+                description: "Epic Games Launcher Chromium web cache",
+            });
+        }
+        let ff_profiles = la.join(r"Mozilla\Firefox\Profiles");
+        if let Ok(entries) = std::fs::read_dir(ff_profiles) {
+            for ent in entries.flatten().take(3) {
+                let c2 = ent.path().join("cache2");
+                if c2.exists() {
+                    targets.push(KnownTarget {
+                        name: "Firefox Profile Cache",
+                        category: "Browser Cache",
+                        path: c2,
+                        risk: JunkRisk::Safe,
+                        description: "Mozilla Firefox web cache",
+                    });
+                    break;
+                }
+            }
+        }
     }
 
     if let Some(ref up) = user_profile {

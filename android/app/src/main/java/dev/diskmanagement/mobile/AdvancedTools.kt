@@ -303,3 +303,78 @@ internal fun resolveMediaStoreUri(context: Context, file: File): Uri? = runCatch
     }
     null
 }.getOrNull()
+
+internal fun findOrphanAppFolders(context: Context, scan: Scan): List<Entry> {
+    val installedPkgs = runCatching {
+        context.packageManager.getInstalledApplications(0).map { it.packageName.lowercase(Locale.US) }.toSet()
+    }.getOrDefault(emptySet())
+    if (installedPkgs.isEmpty()) return emptyList()
+
+    val mediaRoots = listOf("/android/media/", "/android/obb/")
+    val out = arrayListOf<Entry>()
+    val seen = hashSetOf<String>()
+    for (i in 1 until scan.entries.size) {
+        val e = scan.entries[i]
+        if (!e.folder || e.isProtected || e.total < 1024L * 1024L) continue
+        val p = e.path?.replace('\\', '/') ?: continue
+        val lower = p.lowercase(Locale.US)
+        val matchedPrefix = mediaRoots.firstOrNull { lower.contains(it) } ?: continue
+        val tail = lower.substringAfter(matchedPrefix)
+        if ('/' in tail || !tail.contains('.')) continue
+        if (tail !in installedPkgs && seen.add(p)) {
+            out += e
+        }
+    }
+    return out.sortedByDescending { it.total }.take(40)
+}
+
+internal fun isCorruptMediaHeader(file: File): Boolean = runCatching {
+    if (!file.isFile || !file.canRead()) return@runCatching false
+    val ext = file.extension.lowercase(Locale.US)
+    if (ext !in setOf("jpg", "jpeg", "png", "webp", "mp4", "mov", "pdf")) return@runCatching false
+    val head = ByteArray(16)
+    val n = file.inputStream().use { it.read(head) }
+    if (n < 8) return@runCatching true
+    when (ext) {
+        "jpg", "jpeg" -> head[0] != 0xFF.toByte() || head[1] != 0xD8.toByte()
+        "png" -> !(head[0] == 0x89.toByte() && head[1] == 'P'.code.toByte() && head[2] == 'N'.code.toByte() && head[3] == 'G'.code.toByte())
+        "webp" -> n < 12 || head.copyOfRange(0, 4).decodeToString() != "RIFF" || head.copyOfRange(8, 12).decodeToString() != "WEBP"
+        "mp4", "mov" -> n < 8 || head.copyOfRange(4, 8).decodeToString() != "ftyp"
+        "pdf" -> !head.copyOfRange(0, 5).decodeToString().startsWith("%PDF-")
+        else -> false
+    }
+}.getOrDefault(false)
+
+internal fun shredFileSecure(file: File): Boolean = runCatching {
+    val norm = file.canonicalPath.replace('\\', '/').lowercase(Locale.US)
+    if (!file.isFile || file.canonicalPath != file.absolutePath ||
+        norm.contains("/android/data/") || norm.contains("/android/obb/") || norm.contains("/.android_secure")
+    ) return@runCatching false
+    val len = file.length()
+    if (len > 0L) {
+        java.io.RandomAccessFile(file, "rw").use { raf ->
+            val rnd = java.security.SecureRandom()
+            val buf = ByteArray(65536)
+            var rem = len
+            raf.seek(0L)
+            while (rem > 0L) {
+                val n = minOf(rem, buf.size.toLong()).toInt()
+                rnd.nextBytes(buf)
+                raf.write(buf, 0, n)
+                rem -= n.toLong()
+            }
+            raf.fd.sync()
+
+            buf.fill(0)
+            raf.seek(0L)
+            var remZ = len
+            while (remZ > 0L) {
+                val n = minOf(remZ, buf.size.toLong()).toInt()
+                raf.write(buf, 0, n)
+                remZ -= n.toLong()
+            }
+            raf.fd.sync()
+        }
+    }
+    file.delete()
+}.getOrDefault(false)

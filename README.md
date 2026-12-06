@@ -33,18 +33,16 @@
 
 ### Storage Analysis & Navigation
 - **Fast Drive & Folder Scanning (`$MFT` + Win32)**: Multithreaded NTFS scanning with optional direct NTFS `$MFT` / USN volume enumeration (when elevated), realistic **0–100% progress bar**, live speed (`files/s`), and ETA estimation.
-- **Interactive Folder Explorer & Squarified Treemap (`Disk Usage`)**: Switch between **List | Treemap** modes, browse subdirectories with **Back / Forward history**, **Up / Root**, **clickable breadcrumbs**, and **Keyboard Focus Bar navigation** (`ArrowUp`/`ArrowDown`, `Enter`, `Backspace`, `Delete` confirmation) plus instant file-type filtering and search.
-- **Growth Tracking, Bloat Spikes & Space Goals**: Daily/weekly/monthly storage snapshots (`.gz`-compressed locally) with sudden **Bloat Spike** detection, alert cards, and tray notifications.
-- **Windows Explorer Integration & Opt-In Watchdog**: One-click HKCU-only (no admin required) Explorer right-click `"Scan with DiskManagement"` menu (`--scan <path>` with single-instance handoff) and an opt-in 24h **Auto-Clean Watchdog** restricted strictly to safe allowlisted caches.
-- **Heavy Files, Cold Files & Duplicates / Similar Photos**: Fast size-bucket prefiltering with SHA-256 duplicate verification, Cold Files age filters (`>90d`, `>180d`, `>365d`), CSV export, and perceptual dHash **Similar Photos** grouping with **Keep Best**.
-- **Spotlight Preview & Shrink Copy**: Inspect selected files or folders in a frosted-veil overlay (disabling background hover) with inline Win32 Explorer thumbnails, launch media in default apps, read text snippets, and create non-destructive compressed copies (`Shrink Copy`).
+- **Interactive Folder Explorer, Treemap & File-Types (`Disk Usage`)**: Switch between **List | Treemap | By Type** modes, browse subdirectories with **Back / Forward history**, **Up / Root**, **clickable breadcrumbs**, and **Keyboard Focus Bar navigation**, plus extension-level storage breakdowns.
+- **Heavy Files, Cold Files & Duplicates / Zero-Loss Hardlinks**: SHA-256 duplicate finder, perceptual dHash **Similar Photos**, Cold Files age filters (`>90d`, `>180d`, `>365d`), CSV export, and same-drive **NTFS Hardlink Deduplication** + **LZX Folder Compression**.
+- **Spotlight Preview, Shrink Copy & Secure Shred**: Inspect selected files or folders in a frosted-veil overlay with inline Win32 Explorer thumbnails, launch media, create compressed copies, or securely overwrite sensitive files (`Shred Permanently`).
 
-### Safe Developer, AI & System Cache Cleanup
-- **Allowlisted Cache & Dev Artifact Detection**: Identifies `uv`, `pip`, `npm`, stale project build trees (`node_modules`, Cargo `target`, `.venv`, Unreal `Intermediate/Saved`, Gradle), `NVIDIA DXCache`, Windows `Temp`, `HuggingFace Hub`, and `Ollama` model caches with **Safe** vs. **Review** risk classification.
-- **SSD / NVMe Health, Hidden System Space & Recycle Bin Restore**: Check S.M.A.R.T. temperature/wear/errors, break down `hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, `SoftwareDistribution`, `WinSxS`, and restore recently deleted items directly from the in-app **Recycle Bin** drawer.
+### Safe Developer, Gamer, AI & System Cache Cleanup
+- **Allowlisted Cleaners & CorpseFinder**: Identifies **Steam** (`httpcache`/`shadercache`/`downloading`), **Epic Games**, **Discord**, **Chrome / Edge / Brave / Firefox**, `uv`, `pip`, `npm`, stale dev project trees, `NVIDIA DXCache`, `HuggingFace`/`Ollama` models, and uninstalled app leftovers (**CorpseFinder**).
+- **SSD / NVMe Health, Hygiene Scanner & Wi-Fi LAN Offload**: Inspect S.M.A.R.T. metrics, hidden Windows space (`hiberfil.sys`, `pagefile.sys`, `WinSxS`), Docker prune / WSL `fstrim`, empty/corrupt/dead-link hygiene issues, Recycle Bin restore, and receive phone files over local **Wi-Fi LAN Offload** with SHA-256 check.
 
 ### Android Companion App (`android/`)
-- **Signed R8 Mobile Parity & Rust JNI Core**: Full internal & multi-volume storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI, Rust JNI Treemap + SHA-256 fast hashing, Spotlight background blur with **Media3 ExoPlayer** video/audio playback, Android 11+ safe **Move to Trash (30d)**, WhatsApp/Telegram/Screenshot cleaners, daily **WorkManager Watchdog** notifications, Home Screen Widget, and in-app GitHub APK self-updater with SHA-256 verification.
+- **Signed R8 Mobile Parity & Rust JNI Core**: Full storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI (`List | Treemap | Types`), Rust JNI SHA-256 hashing, Spotlight **Media3 ExoPlayer**, **Move to Trash (30d)**, **Shred Permanently**, **Send to PC (Wi-Fi LAN Offload)**, WhatsApp/Telegram/Screenshot/CorpseFinder/Broken-media cleaners, daily **WorkManager Watchdog**, Home Widget, and zero-rate-limit in-app APK updater.
 - **Recycle Bin First**: Cleanup actions send items to the Windows Recycle Bin by default via [`trash`](https://crates.io/crates/trash), with critical OS paths strictly protected in [`src/safety.rs`](src/safety.rs).
 - **Smart Clean**: One-click selection of verified safe caches and stale temp items without touching user documents or OS folders.
 

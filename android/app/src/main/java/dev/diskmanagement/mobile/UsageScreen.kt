@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private enum class UsageViewMode(val label: String) { LIST("List"), TREEMAP("Treemap") }
+private enum class UsageViewMode(val label: String) { LIST("List"), TREEMAP("Treemap"), TYPES("Types") }
 
 private enum class FileFilter(val label: String) {
     ALL("All"),
@@ -477,6 +477,82 @@ internal fun UsageScreen(
                                     drawText(measured, topLeft = Offset(x + 6f, y + 5f))
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            UsageViewMode.TYPES -> {
+                val typeStats = remember(scan, safeFolder) {
+                    val map = linkedMapOf<String, Pair<Long, Int>>()
+                    var totalBytes = 0L
+                    for (i in 1 until scan.entries.size) {
+                        val e = scan.entries[i]
+                        if (e.folder) continue
+                        var cursor = e.parent
+                        var underCurrent = false
+                        var guard = 0
+                        while (cursor >= 0 && cursor < scan.entries.size && guard++ < 64) {
+                            if (cursor == safeFolder) {
+                                underCurrent = true
+                                break
+                            }
+                            cursor = scan.entries[cursor].parent
+                        }
+                        if (!underCurrent && safeFolder != 0) continue
+                        val sz = e.size ?: e.total
+                        totalBytes += sz
+                        val ext = e.name.substringAfterLast('.', "").lowercase().let {
+                            if (it.isEmpty() || it.length > 10) "(no ext)" else ".$it"
+                        }
+                        val prev = map[ext]
+                        map[ext] = ((prev?.first ?: 0L) + sz) to ((prev?.second ?: 0) + 1)
+                    }
+                    val denom = totalBytes.coerceAtLeast(1L).toFloat()
+                    map.entries
+                        .map { (ext, pair) -> Triple(ext, pair.first, pair.second to ((pair.first * 100f) / denom)) }
+                        .sortedByDescending { it.second }
+                        .take(50)
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (typeStats.isEmpty()) {
+                        item {
+                            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Text("No file type data inside this folder.", color = c.dim, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                    itemsIndexed(typeStats, key = { _, row -> row.first }) { _, (ext, bytes, countShare) ->
+                        val (cnt, pct) = countShare
+                        BentoCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    search = if (ext == "(no ext)") "" else ext
+                                    filter = FileFilter.ALL
+                                    viewMode = UsageViewMode.LIST
+                                },
+                            contentPadding = PaddingValues(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusPill(ext, c.primarySubtle, c.primary)
+                                Text(
+                                    "${fmtBytes(bytes)} · $cnt files · ${pct.roundToInt()}%",
+                                    color = c.fg,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            ShareBar(fraction = (pct / 100f).coerceIn(0f, 1f), color = c.primary, height = 5.dp)
                         }
                     }
                 }

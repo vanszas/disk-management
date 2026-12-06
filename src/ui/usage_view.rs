@@ -35,6 +35,7 @@ enum ViewMode {
     #[default]
     List,
     Treemap,
+    ByType,
 }
 
 #[derive(Default)]
@@ -825,6 +826,65 @@ impl UsageView {
                     ));
                 }
             }
+            ViewMode::ByType => {
+                let stats = crate::scanner::pro_tools::aggregate_by_extension(
+                    &data.2.files,
+                    &self.folder,
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("usage_by_type_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if stats.is_empty() {
+                            ui.weak("No file extension statistics found in this folder.");
+                        } else {
+                            for stat in stats.iter().take(60) {
+                                super::theme::card_frame().show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if super::theme::row_btn(
+                                            ui,
+                                            &stat.ext,
+                                            super::theme::BtnStyle::Secondary,
+                                            true,
+                                        )
+                                        .on_hover_text("Click to filter List view by this extension")
+                                        .clicked()
+                                        {
+                                            let filter_q = if stat.ext == "(no ext)" {
+                                                String::new()
+                                            } else {
+                                                stat.ext.clone()
+                                            };
+                                            self.input = filter_q.clone();
+                                            self.search = filter_q.to_ascii_lowercase();
+                                            self.mode = ViewMode::List;
+                                            refresh = true;
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(format_bytes(stat.bytes))
+                                                .strong()
+                                                .monospace()
+                                                .color(super::theme::accent()),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} files · {:.1}%",
+                                                stat.files, stat.share_pct
+                                            ))
+                                            .size(11.5)
+                                            .color(super::theme::text_muted()),
+                                        );
+                                    });
+                                    ui.add(
+                                        egui::ProgressBar::new((stat.share_pct / 100.0).clamp(0.0, 1.0))
+                                            .desired_height(4.0),
+                                    );
+                                });
+                                ui.add_space(3.0);
+                            }
+                        }
+                    });
+            }
         }
         self.hovered_row = next_hovered;
         if let Some(folder) = next_folder {
@@ -893,7 +953,11 @@ fn view_mode_toggle(ui: &mut egui::Ui, mode: &mut ViewMode) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (target, label) in [(ViewMode::List, "List"), (ViewMode::Treemap, "Treemap")] {
+                for (target, label) in [
+                    (ViewMode::List, "List"),
+                    (ViewMode::Treemap, "Treemap"),
+                    (ViewMode::ByType, "By Type"),
+                ] {
                     let active = *mode == target;
                     let style = if active {
                         super::theme::BtnStyle::Accent
@@ -904,6 +968,7 @@ fn view_mode_toggle(ui: &mut egui::Ui, mode: &mut ViewMode) {
                         .on_hover_text(match target {
                             ViewMode::List => "Show folders and files as a sorted size list",
                             ViewMode::Treemap => "Show proportional squarified treemap tiles",
+                            ViewMode::ByType => "Show total size and share grouped by file extension",
                         })
                         .clicked()
                     {

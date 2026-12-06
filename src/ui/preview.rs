@@ -85,6 +85,7 @@ pub struct SpotlightTarget {
     pub text_snippet: Option<String>,
     pub folder_preview: Vec<(String, bool)>,
     pub confirm_recycle: bool,
+    pub confirm_shred: bool,
     pub shrink_busy: bool,
     shrink_result: Arc<Mutex<Option<Result<crate::scanner::advanced::ShrinkResult, String>>>>,
     thumb_pending: Arc<Mutex<Option<Option<egui::ColorImage>>>>,
@@ -160,6 +161,7 @@ impl SpotlightTarget {
             text_snippet,
             folder_preview,
             confirm_recycle: false,
+            confirm_shred: false,
             shrink_busy: false,
             shrink_result: Arc::new(Mutex::new(None)),
             thumb_pending,
@@ -300,6 +302,7 @@ pub enum SpotlightAction {
     Drill(PathBuf),
     ScanFolder(PathBuf),
     Recycle(PathBuf, bool),
+    Shredded(PathBuf, u64),
 }
 
 pub fn render_spotlight_overlay(
@@ -585,6 +588,32 @@ pub fn render_spotlight_overlay(
                                 }
                             } else if toolbar_btn(ui, "Move to Recycle Bin", BtnStyle::Danger, !busy).clicked() {
                                 target.confirm_recycle = true;
+                                target.confirm_shred = false;
+                            }
+
+                            if !target.is_folder {
+                                if target.confirm_shred {
+                                    if toolbar_btn(ui, "Confirm Irreversible Shred", BtnStyle::Danger, !busy).clicked() {
+                                        match crate::scanner::pro_tools::shred_file_secure(&target.path) {
+                                            Ok(bytes) => {
+                                                action = SpotlightAction::Shredded(target.path.clone(), bytes);
+                                            }
+                                            Err(err) => {
+                                                target.confirm_shred = false;
+                                                *status = Some(err);
+                                            }
+                                        }
+                                    }
+                                    if toolbar_btn(ui, "Cancel Shred", BtnStyle::Ghost, true).clicked() {
+                                        target.confirm_shred = false;
+                                    }
+                                } else if toolbar_btn(ui, "Shred Permanently", BtnStyle::Ghost, !busy)
+                                    .on_hover_text("Overwrite file with random bytes and zeros before permanently deleting")
+                                    .clicked()
+                                {
+                                    target.confirm_shred = true;
+                                    target.confirm_recycle = false;
+                                }
                             }
                         }
                     });

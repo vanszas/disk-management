@@ -378,6 +378,7 @@ internal class LocalStorageScanner(private val rootDir: File) {
         val whatsappMedia = mutableListOf<Entry>()
         val telegramMedia = mutableListOf<Entry>()
         val oldScreenshots = mutableListOf<Entry>()
+        val brokenFiles = mutableListOf<Entry>()
         val cutoff30dMs = System.currentTimeMillis() - (30L * 86_400_000L)
 
         for (i in 1 until scan.entries.size) {
@@ -394,7 +395,10 @@ internal class LocalStorageScanner(private val rootDir: File) {
                 continue
             }
 
+            val fileLen = e.size ?: 0L
             when {
+                fileLen == 0L && brokenFiles.size < 80 -> brokenFiles += e
+                fileLen in 1L..16_777_216L && brokenFiles.size < 80 && isCorruptMediaHeader(File(p)) -> brokenFiles += e
                 lowerPath.contains("/.thumbnails/") -> thumbs += e
                 lowerPath.contains("com.whatsapp/") && (
                     lowerPath.contains("/sent/") || lowerPath.contains("/.statuses/") ||
@@ -408,7 +412,7 @@ internal class LocalStorageScanner(private val rootDir: File) {
                 lowerName.endsWith(".apk") || lowerName.endsWith(".apks") || lowerName.endsWith(".xapk") -> apks += e
                 lowerName.endsWith(".tmp") || lowerName.endsWith(".temp") || lowerName.endsWith(".log") ||
                     lowerName.endsWith(".bak") || lowerName.endsWith(".cache") -> temps += e
-                lowerPath.contains("/download/") && (e.size ?: 0L) >= 50L * 1024L * 1024L -> bigDownloads += e
+                lowerPath.contains("/download/") && fileLen >= 50L * 1024L * 1024L -> bigDownloads += e
             }
         }
 
@@ -461,6 +465,13 @@ internal class LocalStorageScanner(private val rootDir: File) {
                 description = "0-byte leftover folders with no files or subdirectories.",
                 risk = CleanupRisk.SAFE,
                 items = emptyDirs
+            ),
+            CleanupCategory(
+                id = "broken",
+                title = "Broken & 0-Byte Files",
+                description = "0-byte leftovers and images/videos/PDFs with corrupted headers.",
+                risk = CleanupRisk.REVIEW,
+                items = brokenFiles.sortedByDescending { it.total }
             ),
             CleanupCategory(
                 id = "downloads",

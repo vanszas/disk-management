@@ -39,6 +39,7 @@ pub struct DuplicatesViewState {
     pub cancel_flag: Option<Arc<AtomicBool>>,
     pub selected: HashSet<PathBuf>,
     pub confirm_batch: bool,
+    pub confirm_hardlink: bool,
     pub pending_recycle: Option<PathBuf>,
     pub pending_preview: Option<(PathBuf, u64, String)>,
     pub export_status: Option<String>,
@@ -62,6 +63,7 @@ impl Default for DuplicatesViewState {
             cancel_flag: None,
             selected: HashSet::new(),
             confirm_batch: false,
+            confirm_hardlink: false,
             pending_recycle: None,
             pending_preview: None,
             export_status: None,
@@ -390,6 +392,66 @@ pub fn render_duplicates_view(
             {
                 state.selected.clear();
                 state.confirm_batch = false;
+                state.confirm_hardlink = false;
+            }
+            if !state.selected.is_empty() {
+                if !state.confirm_hardlink {
+                    if row_btn(
+                        ui,
+                        &format!("Hardlink Selected ({})", state.selected.len()),
+                        BtnStyle::Secondary,
+                        !action_busy,
+                    )
+                    .on_hover_text("Zero-loss NTFS dedup: replace copies on the same drive with hardlinks to the keeper file")
+                    .clicked()
+                    {
+                        state.confirm_hardlink = true;
+                        state.confirm_batch = false;
+                    }
+                } else {
+                    if row_btn(ui, "Confirm Hardlink", BtnStyle::Primary, !action_busy).clicked() {
+                        let sel = state.selected.clone();
+                        let mut linked_total = 0usize;
+                        let mut saved_total = 0u64;
+                        let mut linked_paths: HashSet<PathBuf> = HashSet::new();
+                        for grp in groups.iter() {
+                            let keeper = grp.files.iter().find(|f| !sel.contains(&f.path));
+                            let dups: Vec<PathBuf> = grp
+                                .files
+                                .iter()
+                                .filter(|f| sel.contains(&f.path) && f.protected_reason.is_none())
+                                .map(|f| f.path.clone())
+                                .collect();
+                            if let Some(keep) = keeper
+                                && !dups.is_empty()
+                                && let Ok((cnt, bytes)) = crate::scanner::pro_tools::hardlink_deduplicate_files(&keep.path, &dups)
+                                && cnt > 0
+                            {
+                                linked_total += cnt;
+                                saved_total += bytes;
+                                linked_paths.extend(dups);
+                            }
+                        }
+                        if linked_total > 0 {
+                            for grp in groups.iter_mut() {
+                                grp.files.retain(|f| !linked_paths.contains(&f.path));
+                                grp.wasted_bytes = grp
+                                    .size_bytes
+                                    .saturating_mul((grp.files.len() as u64).saturating_sub(1));
+                            }
+                            groups.retain(|g| g.files.len() >= 2);
+                        }
+                        state.selected.clear();
+                        state.confirm_hardlink = false;
+                        state.export_status = Some(format!(
+                            "Zero-loss hardlink deduped {linked_total} files (reclaimed {}).",
+                            format_bytes(saved_total)
+                        ));
+                    }
+                    if row_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {
+                        state.confirm_hardlink = false;
+                    }
+                }
             }
             if !state.selected.is_empty() {
                 if !state.confirm_batch {

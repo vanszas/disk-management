@@ -150,7 +150,10 @@ internal fun MediaPreviewSpotlight(
     onDismiss: () -> Unit,
     onDrillFolder: (Int) -> Unit,
     onDeleteEntry: (Entry) -> Unit,
-    onTrashMedia: ((Entry) -> Boolean)? = null
+    onTrashMedia: ((Entry) -> Boolean)? = null,
+    onShredEntry: ((Entry) -> Boolean)? = null,
+    lanHost: String = "",
+    lanPin: String = ""
 ) {
     val c = LocalDmColors.current
     val context = LocalContext.current
@@ -158,7 +161,9 @@ internal fun MediaPreviewSpotlight(
     val kind = remember(entry) { classifyMediaKind(entry) }
     val mediaUri = remember(entry, safTreeUri) { resolveEntryUri(context, entry, safTreeUri) }
     var confirmDelete by remember(entry) { mutableStateOf(false) }
+    var confirmShred by remember(entry) { mutableStateOf(false) }
     var shrinkBusy by remember(entry) { mutableStateOf(false) }
+    var offloadBusy by remember(entry) { mutableStateOf(false) }
     var statusNotice by remember(entry) { mutableStateOf<String?>(null) }
 
     BentoCard(
@@ -658,6 +663,30 @@ internal fun MediaPreviewSpotlight(
                             shape = RoundedCornerShape(999.dp)
                         ) { Text(if (shrinkBusy) "Shrinking..." else "Shrink Image", color = c.fg, fontSize = 12.sp) }
                     }
+
+                    if (!entry.isProtected && entry.path != null && lanHost.isNotBlank() && lanPin.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                if (!offloadBusy) {
+                                    offloadBusy = true
+                                    statusNotice = "Connecting to PC Wi-Fi receiver..."
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            offloadFileToPc(File(entry.path), lanHost, lanPin) { sent, tot ->
+                                                val pct = ((sent.toDouble() / tot.coerceAtLeast(1L)) * 100.0).toInt().coerceIn(0, 100)
+                                                scope.launch { statusNotice = "Sending to PC... $pct%" }
+                                            }
+                                        }
+                                        offloadBusy = false
+                                        statusNotice = res.getOrElse { it.message ?: "Wi-Fi transfer failed." }
+                                    }
+                                }
+                            },
+                            enabled = !offloadBusy,
+                            border = BorderStroke(1.dp, c.primary),
+                            shape = RoundedCornerShape(999.dp)
+                        ) { Text(if (offloadBusy) "Sending..." else "Send to PC (Wi-Fi)", color = c.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    }
                 }
 
                 if (!entry.isProtected && entry.path != null) {
@@ -676,6 +705,36 @@ internal fun MediaPreviewSpotlight(
                             border = BorderStroke(1.dp, c.warn),
                             shape = RoundedCornerShape(999.dp)
                         ) { Text("Move to Trash (30d)", color = c.warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                    if (!entry.folder && onShredEntry != null) {
+                        if (confirmShred) {
+                            Button(
+                                onClick = {
+                                    if (onShredEntry(entry)) {
+                                        onDismiss()
+                                    } else {
+                                        confirmShred = false
+                                        statusNotice = "Could not securely shred file."
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = c.destructive, contentColor = Color.White),
+                                shape = RoundedCornerShape(999.dp)
+                            ) { Text("Confirm Shred", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            OutlinedButton(
+                                onClick = { confirmShred = false },
+                                border = BorderStroke(1.dp, c.border),
+                                shape = RoundedCornerShape(999.dp)
+                            ) { Text("Cancel Shred", color = c.fg, fontSize = 12.sp) }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    confirmShred = true
+                                    confirmDelete = false
+                                },
+                                border = BorderStroke(1.dp, c.border),
+                                shape = RoundedCornerShape(999.dp)
+                            ) { Text("Shred Permanently", color = c.warn, fontSize = 12.sp) }
+                        }
                     }
                     if (confirmDelete) {
                         Button(

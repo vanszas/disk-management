@@ -4,6 +4,18 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.0] - 2026-12-06
+
+### Added
+- **CorpseFinder (Windows & Android)**: Detects orphaned application folders left behind by uninstalled apps (`LocalAppData`/`Roaming` matched against Windows Registry Uninstall keys; `Android/media/` & `Android/obb/` matched against Android `PackageManager`).
+- **File-Types Breakdown (Windows & Android)**: Added a `By Type` / `Types` view in **Disk Usage** grouping storage by file extension with size bars and click-to-filter navigation.
+- **Zero-Loss NTFS Recovery (Windows)**: Added **Hardlink Selected (Zero-Loss)** in **Duplicates** to replace identical same-drive copies with NTFS hardlinks, plus **NTFS LZX Folder Compression** (`compact.exe /c /s /exe:lzx`) in **System Tools**.
+- **Game Launchers, Browsers, Docker/WSL & Hygiene Cleaners**: Expanded Windows cache targets (`Steam` httpcache/shaders/downloading, `Epic Games`, `Discord`, `Chrome`/`Edge`/`Brave`/`Firefox`), added 1-click **Docker Prune** & **WSL fstrim** pre-compact buttons, and added a **Hygiene Scanner** (empty folders, 0-byte files, corrupt media headers, dead symlinks — Windows + Android).
+- **Secure File Shredder & Wi-Fi LAN Offload (Android ↔ Windows)**: Added 2-step **Shred Permanently** (PRNG + zero overwrite before unlink) on both platforms, plus direct **Wi-Fi LAN Offload** streaming heavy phone photos/videos to DiskManagement Windows with 6-digit PIN pairing and SHA-256 verification.
+
+### Fixed
+- **Zero-Rate-Limit Updater Fallback & Instant Post-Delete UI**: Added automatic `github.com/releases/latest` web-redirect fallback when `api.github.com` returns HTTP 403, and instant in-memory tree pruning after file/folder deletions without full re-scans.
+
 ## [0.3.2] - 2026-12-06
 
 ### Added

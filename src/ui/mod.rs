@@ -2460,6 +2460,32 @@ impl DiskApp {
                         ctx.clone(),
                     );
                 }
+                preview::SpotlightAction::Shredded(path, bytes) => {
+                    self.spotlight_status = None;
+                    self.usage_view.prune_deleted_path(&path);
+                    for grp in &mut self.duplicates_groups {
+                        grp.files.retain(|f| f.path != path);
+                        grp.wasted_bytes = grp
+                            .size_bytes
+                            .saturating_mul((grp.files.len() as u64).saturating_sub(1));
+                    }
+                    self.duplicates_groups.retain(|g| g.files.len() >= 2);
+                    if let Some(ref mut rep) = self.report {
+                        rep.total_scanned_bytes = rep.total_scanned_bytes.saturating_sub(bytes);
+                        rep.heavy_files.retain(|f| f.path != path);
+                        for folder in &mut rep.top_folders {
+                            if path.starts_with(&folder.path) {
+                                folder.size_bytes = folder.size_bytes.saturating_sub(bytes);
+                                folder.file_count = folder.file_count.saturating_sub(1);
+                            }
+                        }
+                    }
+                    self.action_status = Some(format!(
+                        "Securely shredded {} ({}).",
+                        path.display(),
+                        crate::models::format_bytes(bytes)
+                    ));
+                }
                 preview::SpotlightAction::None => {
                     self.spotlight = Some(target);
                 }

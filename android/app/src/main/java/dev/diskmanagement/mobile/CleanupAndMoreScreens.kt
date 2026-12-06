@@ -24,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -246,6 +249,8 @@ internal fun MoreScreen(
     stagedApk: File? = null,
     canInstallApks: Boolean = true,
     watchdogEnabled: Boolean = false,
+    lanHost: String = "",
+    lanPin: String = "",
     onChangeGoalGb: (Int) -> Unit,
     onLoadApps: () -> Unit,
     onBatchDelete: (List<Entry>, String) -> Unit,
@@ -256,6 +261,7 @@ internal fun MoreScreen(
     onToggleFocusBar: (Boolean) -> Unit,
     onToggleWatchdog: (Boolean) -> Unit = {},
     onRunWatchdogNow: () -> Unit = {},
+    onSaveLanPairing: (String, String) -> Unit = { _, _ -> },
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit = {},
     onCancelUpdateDownload: () -> Unit = {},
@@ -263,6 +269,7 @@ internal fun MoreScreen(
 ) {
     val c = LocalDmColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showChangelog by remember { mutableStateOf(false) }
 
     LaunchedEffect(section) {
@@ -578,12 +585,69 @@ internal fun MoreScreen(
                     }
 
                     item {
+                        var hostDraft by remember(lanHost) { mutableStateOf(lanHost) }
+                        var pinDraft by remember(lanPin) { mutableStateOf(lanPin) }
+                        var lanStatus by remember { mutableStateOf("") }
+                        var lanBusy by remember { mutableStateOf(false) }
+                        BentoCard(Modifier.fillMaxWidth()) {
+                            Text("PC Wi-Fi Offload Pairing", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Start the LAN Offload Receiver inside DiskManagement Windows (System Tools) and enter its URL & 6-digit PIN here.",
+                                color = c.dim,
+                                fontSize = 11.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = hostDraft,
+                                onValueChange = { hostDraft = it },
+                                singleLine = true,
+                                label = { Text("PC URL (e.g. http://192.168.1.10:48721)", fontSize = 11.sp) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = pinDraft,
+                                onValueChange = { pinDraft = it },
+                                singleLine = true,
+                                label = { Text("6-Digit Pairing PIN", fontSize = 11.sp) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = {
+                                        onSaveLanPairing(hostDraft.trim(), pinDraft.trim())
+                                        lanBusy = true
+                                        lanStatus = "Testing connection..."
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                testLanReceiver(hostDraft.trim(), pinDraft.trim())
+                                            }
+                                            lanBusy = false
+                                            lanStatus = res.getOrElse { it.message ?: "Connection failed." }
+                                        }
+                                    },
+                                    enabled = !lanBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = Color(0xFF06120A)),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) { Text(if (lanBusy) "Testing..." else "Save & Test PC Link", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            }
+                            if (lanStatus.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(lanStatus, color = c.primary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    item {
                         BentoCard(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 DmLogo(36.dp)
                                 Column {
                                     Text("DiskManagement Android", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Text("v0.3.2 · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
+                                    Text("v0.4.0 · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -681,7 +745,7 @@ internal fun MoreScreen(
     }
 
     if (showChangelog) {
-        var ver by remember { mutableStateOf("v0.3.2") }
+        var ver by remember { mutableStateOf("v0.4.0") }
         AlertDialog(
             onDismissRequest = { showChangelog = false },
             containerColor = c.surface,
@@ -691,21 +755,21 @@ internal fun MoreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("v0.3.2", "v0.3.1", "v0.3.0").forEach { v ->
+                        listOf("v0.4.0", "v0.3.2", "v0.3.1").forEach { v ->
                             PillChip(v, selected = ver == v, onClick = { ver = v })
                         }
                     }
                     when (ver) {
-                        "v0.3.2" -> Text(
-                            "• Media3 ExoPlayer in Spotlight (MKV/HEVC/MP4/OPUS/FLAC)\n• Native Rust JNI SHA-256 fast duplicate hashing\n• Daily Background Storage Watchdog (WorkManager) & notifications\n• Android 11+ safe 30-day MediaStore Trash option\n• Signed R8 release APK & direct in-app updater",
+                        "v0.4.0" -> Text(
+                            "• CorpseFinder: detect orphaned Android/media leftovers from uninstalled apps\n• File-Types Breakdown tab (List | Treemap | Types) in Disk Usage\n• Broken media header & 0-byte cleanup detector\n• Secure File Shredder & Wi-Fi LAN Offload (Phone -> PC with SHA-256 check)",
                             fontSize = 12.sp
                         )
-                        "v0.3.1" -> Text(
-                            "• Full Android storage scan (All Files Access) + real-time %, files/s & ETA\n• Responsive phones & wide screens (Obsidian & Emerald)\n• Windows-matching adaptive launcher icon\n• Batch Keep Newest Duplicates + Heavy Files multi-delete\n• Usage Growth, Bloat Spikes, Space Goal, Installed Apps & Action History",
+                        "v0.3.2" -> Text(
+                            "• Media3 ExoPlayer in Spotlight (MKV/HEVC/MP4/OPUS/FLAC)\n• Native Rust JNI SHA-256 fast duplicate hashing\n• Daily Background Storage Watchdog (WorkManager) & notifications\n• Android 11+ safe 30-day MediaStore Trash option\n• Signed R8 release APK & direct in-app updater (web redirect fallback)",
                             fontSize = 12.sp
                         )
                         else -> Text(
-                            "• Squarified Treemap with Coral/Amber/Blue/Slate color legend\n• Tray Quick Actions, Live Disk/Network I/O, Keyboard Focus Bar\n• Bloat Spike Detection & Explorer context menu (Windows)",
+                            "• Full Android storage scan (All Files Access) + real-time %, files/s & ETA\n• Instant in-memory pruning after delete\n• Windows-matching adaptive launcher icon, Growth & Home Widget",
                             fontSize = 12.sp
                         )
                     }

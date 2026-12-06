@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() {
         var watchdogEnabled by remember {
             mutableStateOf(settings.getBoolean(StorageWatchdogWorker.KEY_WATCHDOG_ENABLED, false))
         }
+        var lanHost by remember { mutableStateOf(settings.getString("lan_host", "") ?: "") }
+        var lanPin by remember { mutableStateOf(settings.getString("lan_pin", "") ?: "") }
         var pendingTrashEntry by remember { mutableStateOf<Entry?>(null) }
         var goalFreeGb by remember { mutableIntStateOf(settings.getInt("goal_free_gb", 20)) }
 
@@ -187,7 +189,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val cleanups = withContext(Dispatchers.Default) {
-                        scanner.scanCleanupTargets(result)
+                        val base = scanner.scanCleanupTargets(result)
+                        val corpses = findOrphanAppFolders(this@MainActivity, result)
+                        if (corpses.isEmpty()) base else base + CleanupCategory(
+                            id = "corpses",
+                            title = "Uninstalled App Leftovers (CorpseFinder)",
+                            description = "Android/media or OBB folders whose package is no longer installed. Review before removing.",
+                            risk = CleanupRisk.REVIEW,
+                            items = corpses
+                        )
                     }
                     val latestTelemetry = readDeviceTelemetry(this@MainActivity, rootDir)
                     val nextSnaps = withContext(Dispatchers.IO) {
@@ -574,6 +584,21 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun shredEntryNow(entry: Entry): Boolean {
+            if (deleting || busy || duplicateBusy || entry.isProtected) return false
+            val p = entry.path ?: return false
+            val f = java.io.File(p)
+            if (LocalStorageScanner(activeRootDir()).isProtectedPath(f)) return false
+            val ok = shredFileSecure(f)
+            if (ok) {
+                history = historyStore.append("Shredded ${entry.name}", 1, entry.total)
+                applyInMemoryDeletion(setOf(entry.id))
+                refreshDeviceState()
+                scanStatus = "Securely shredded ${entry.name} (${fmtBytes(entry.total)})."
+            }
+            return ok
+        }
+
         var review by remember { mutableStateOf<Entry?>(null) }
 
         BackHandler(enabled = review != null || (tab == NavTab.USAGE && (backStack.isNotEmpty() || folder > 0)) || tab != NavTab.OVERVIEW) {
@@ -623,7 +648,7 @@ class MainActivity : ComponentActivity() {
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        StatusPill("v0.3.2", c.primarySubtle, c.primary)
+                                        StatusPill("v0.4.0", c.primarySubtle, c.primary)
                                     }
                                     Text(
                                         telemetry.deviceModel,
@@ -813,6 +838,8 @@ class MainActivity : ComponentActivity() {
                         stagedApk = stagedApk,
                         canInstallApks = canInstallApks,
                         watchdogEnabled = watchdogEnabled,
+                        lanHost = lanHost,
+                        lanPin = lanPin,
                         onChangeGoalGb = { gb ->
                             goalFreeGb = gb
                             settings.edit().putInt("goal_free_gb", gb).apply()
@@ -840,6 +867,11 @@ class MainActivity : ComponentActivity() {
                         onRunWatchdogNow = {
                             StorageWatchdogWorker.runWatchdogCheckNow(this@MainActivity)
                             scanStatus = "Triggered background watchdog check & widget refresh."
+                        },
+                        onSaveLanPairing = { nextHost, nextPin ->
+                            lanHost = nextHost
+                            lanPin = nextPin
+                            settings.edit().putString("lan_host", nextHost).putString("lan_pin", nextPin).apply()
                         },
                         onCheckUpdates = { checkUpdates(silent = false) },
                         onDownloadUpdate = ::startApkDownload,
@@ -883,7 +915,10 @@ class MainActivity : ComponentActivity() {
                                 batchDeleteItems(listOf(target), "Deleted ${target.name}")
                             }
                         },
-                        onTrashMedia = ::trashMediaEntry
+                        onTrashMedia = ::trashMediaEntry,
+                        onShredEntry = ::shredEntryNow,
+                        lanHost = lanHost,
+                        lanPin = lanPin
                     )
                 }
             }

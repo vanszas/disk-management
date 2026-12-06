@@ -2,7 +2,9 @@ use crate::actions::{open_in_explorer, pick_file_dialog, pick_folder_dialog};
 use crate::models::format_bytes;
 use crate::scanner::{
     advanced::{self, DiskHealthInfo, RecycleBinEntry, StaleArtifact, SystemSpaceItem},
+    lan_offload::{self, OffloadServerHandle},
     locksmith::{self, LockingProcess},
+    pro_tools::{self, CorpseItem, HygieneItem, HygieneKind},
     ram::terminate_process_safe,
     wsl::{self, VhdxDisk},
 };
@@ -56,6 +58,31 @@ pub struct SystemToolsView {
     recycle_status: Option<String>,
     recycle_rx: Option<Receiver<Result<Vec<RecycleBinEntry>, String>>>,
     restore_rx: Option<Receiver<(String, Result<(), String>)>>,
+
+    corpse_items: Vec<CorpseItem>,
+    corpse_busy: bool,
+    corpse_status: Option<String>,
+    pending_corpse_recycle: Option<PathBuf>,
+    corpse_rx: Option<Receiver<Vec<CorpseItem>>>,
+
+    lzx_input: String,
+    lzx_busy: bool,
+    lzx_status: Option<String>,
+    lzx_rx: Option<Receiver<Result<String, String>>>,
+    lzx_pick_rx: Option<Receiver<Option<PathBuf>>>,
+
+    hygiene_input: String,
+    hygiene_busy: bool,
+    hygiene_items: Vec<HygieneItem>,
+    hygiene_filter: Option<HygieneKind>,
+    hygiene_status: Option<String>,
+    hygiene_rx: Option<Receiver<Vec<HygieneItem>>>,
+    hygiene_pick_rx: Option<Receiver<Option<PathBuf>>>,
+
+    docker_wsl_rx: Option<Receiver<Result<String, String>>>,
+
+    offload_server: Option<OffloadServerHandle>,
+    offload_status: Option<String>,
 }
 
 impl Default for SystemToolsView {
@@ -96,6 +123,26 @@ impl Default for SystemToolsView {
             recycle_status: None,
             recycle_rx: None,
             restore_rx: None,
+            corpse_items: Vec::new(),
+            corpse_busy: false,
+            corpse_status: None,
+            pending_corpse_recycle: None,
+            corpse_rx: None,
+            lzx_input: String::new(),
+            lzx_busy: false,
+            lzx_status: None,
+            lzx_rx: None,
+            lzx_pick_rx: None,
+            hygiene_input: String::new(),
+            hygiene_busy: false,
+            hygiene_items: Vec::new(),
+            hygiene_filter: None,
+            hygiene_status: None,
+            hygiene_rx: None,
+            hygiene_pick_rx: None,
+            docker_wsl_rx: None,
+            offload_server: None,
+            offload_status: None,
         }
     }
 }
@@ -242,6 +289,62 @@ impl SystemToolsView {
                 }
                 Err(e) => self.recycle_status = Some(e),
             }
+        }
+        if let Some(ref rx) = self.corpse_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.corpse_rx = None;
+            self.corpse_busy = false;
+            let total: u64 = list.iter().map(|c| c.size_bytes).sum();
+            self.corpse_status = Some(format!(
+                "Found {} orphaned app folder(s) ({}). Review carefully before recycling.",
+                list.len(),
+                format_bytes(total)
+            ));
+            self.corpse_items = list;
+        }
+        if let Some(ref rx) = self.lzx_pick_rx
+            && let Ok(picked) = rx.try_recv()
+        {
+            self.lzx_pick_rx = None;
+            if let Some(p) = picked {
+                self.lzx_input = p.display().to_string();
+            }
+        }
+        if let Some(ref rx) = self.lzx_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.lzx_rx = None;
+            self.lzx_busy = false;
+            self.lzx_status = Some(match res {
+                Ok(msg) | Err(msg) => msg,
+            });
+        }
+        if let Some(ref rx) = self.hygiene_pick_rx
+            && let Ok(picked) = rx.try_recv()
+        {
+            self.hygiene_pick_rx = None;
+            if let Some(p) = picked {
+                self.hygiene_input = p.display().to_string();
+            }
+        }
+        if let Some(ref rx) = self.hygiene_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.hygiene_rx = None;
+            self.hygiene_busy = false;
+            self.hygiene_status = Some(format!("Found {} hygiene item(s).", list.len()));
+            self.hygiene_items = list;
+        }
+        if let Some(ref rx) = self.docker_wsl_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.docker_wsl_rx = None;
+            self.vhdx_busy = false;
+            self.vhdx_status = Some(match res {
+                Ok(msg) | Err(msg) => msg,
+            });
+            self.start_vhdx_scan(ctx);
         }
     }
 
@@ -450,6 +553,36 @@ impl SystemToolsView {
                                 .clicked()
                             {
                                 self.start_vhdx_scan(&ctx);
+                            }
+                            if ui
+                                .add_enabled(!self.vhdx_busy, egui::Button::new("WSL fstrim").small())
+                                .on_hover_text("Run `fstrim -av` inside default WSL distro before compacting .vhdx")
+                                .clicked()
+                            {
+                                let (tx, rx) = mpsc::channel();
+                                self.docker_wsl_rx = Some(rx);
+                                self.vhdx_busy = true;
+                                self.vhdx_status = Some("Running fstrim inside WSL2...".to_string());
+                                let ctx_c = ctx.clone();
+                                thread::spawn(move || {
+                                    let _ = tx.send(pro_tools::run_wsl_fstrim());
+                                    ctx_c.request_repaint();
+                                });
+                            }
+                            if ui
+                                .add_enabled(!self.vhdx_busy, egui::Button::new("Docker Prune").small())
+                                .on_hover_text("Run `docker system prune -f` to reclaim unused images & containers")
+                                .clicked()
+                            {
+                                let (tx, rx) = mpsc::channel();
+                                self.docker_wsl_rx = Some(rx);
+                                self.vhdx_busy = true;
+                                self.vhdx_status = Some("Pruning unused Docker images & build cache...".to_string());
+                                let ctx_c = ctx.clone();
+                                thread::spawn(move || {
+                                    let _ = tx.send(pro_tools::run_docker_prune());
+                                    ctx_c.request_repaint();
+                                });
                             }
                         });
                     });
@@ -845,6 +978,282 @@ impl SystemToolsView {
                                     .color(text_dim()),
                             );
                         });
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 7: CorpseFinder (Uninstalled App Leftovers)
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("CorpseFinder (Uninstalled App Leftovers)")
+                                .size(13.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        let lbl = if self.corpse_busy { "Scanning..." } else { "Scan Leftovers" };
+                        if ui.add_enabled(!self.corpse_busy, egui::Button::new(lbl).small()).clicked() {
+                            let (tx, rx) = mpsc::channel();
+                            self.corpse_rx = Some(rx);
+                            self.corpse_busy = true;
+                            self.pending_corpse_recycle = None;
+                            let ctx_c = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(pro_tools::scan_corpse_folders(5 * 1024 * 1024));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Compares LocalAppData & Roaming folders against installed Windows programs to detect orphaned leftovers.")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    if let Some(ref s) = self.corpse_status {
+                        ui.label(RichText::new(s).size(11.5).color(status_safe()));
+                    }
+                    let mut rec_corpse: Option<PathBuf> = None;
+                    for item in self.corpse_items.clone() {
+                        ui.push_id(&item.path, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&item.name).strong().color(text_primary()));
+                                ui.label(RichText::new(item.root_label).size(11.0).color(status_warn()));
+                                ui.label(RichText::new(format!("{} · {} files", format_bytes(item.size_bytes), item.file_count)).monospace().size(11.5).color(text_muted()));
+                                if self.pending_corpse_recycle.as_ref() == Some(&item.path) {
+                                    if ui.small_button("Confirm Recycle").clicked() {
+                                        if trash::delete(&item.path).is_ok() {
+                                            rec_corpse = Some(item.path.clone());
+                                        }
+                                        self.pending_corpse_recycle = None;
+                                    }
+                                    if ui.small_button("Cancel").clicked() {
+                                        self.pending_corpse_recycle = None;
+                                    }
+                                } else if ui.small_button("Recycle").clicked() {
+                                    self.pending_corpse_recycle = Some(item.path.clone());
+                                }
+                                if ui.small_button("Open").clicked() {
+                                    open_in_explorer(&item.path);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(rp) = rec_corpse {
+                        self.corpse_items.retain(|i| i.path != rp);
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 8: NTFS LZX Transparent Compression
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("NTFS LZX Folder Compression (Zero-Loss)")
+                            .size(13.5)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    ui.label(
+                        RichText::new("Transparently compress rarely-modified game or asset folders with Windows LZX (saves 20-50% space without unpacking).")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.lzx_input)
+                                .hint_text("Select folder to LZX-compress...")
+                                .desired_width((ui.available_width() - 260.0).max(160.0)),
+                        );
+                        if ui.small_button("Browse...").clicked() {
+                            let (tx, rx) = mpsc::channel();
+                            self.lzx_pick_rx = Some(rx);
+                            let ctx_c = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(pick_folder_dialog());
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        if ui.add_enabled(!self.lzx_busy && !self.lzx_input.trim().is_empty(), egui::Button::new("Compress LZX").small()).clicked() {
+                            let target = PathBuf::from(self.lzx_input.trim());
+                            let (tx, rx) = mpsc::channel();
+                            self.lzx_rx = Some(rx);
+                            self.lzx_busy = true;
+                            self.lzx_status = Some(format!("Compressing {} (LZX)...", target.display()));
+                            let ctx_c = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(pro_tools::compress_folder_lzx(&target, false));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        if ui.add_enabled(!self.lzx_busy && !self.lzx_input.trim().is_empty(), egui::Button::new("Uncompress").small()).clicked() {
+                            let target = PathBuf::from(self.lzx_input.trim());
+                            let (tx, rx) = mpsc::channel();
+                            self.lzx_rx = Some(rx);
+                            self.lzx_busy = true;
+                            let ctx_c = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(pro_tools::compress_folder_lzx(&target, true));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    });
+                    if let Some(ref s) = self.lzx_status {
+                        ui.label(RichText::new(s).size(11.5).color(status_safe()));
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 9: Folder Hygiene Scanner
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Hygiene Scanner (Empty Folders, 0-Byte Files, Corrupt Media & Dead Links)")
+                            .size(13.5)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.hygiene_input)
+                                .hint_text("Folder to scan for hygiene issues...")
+                                .desired_width((ui.available_width() - 210.0).max(160.0)),
+                        );
+                        if ui.small_button("Browse...").clicked() {
+                            let (tx, rx) = mpsc::channel();
+                            self.hygiene_pick_rx = Some(rx);
+                            let ctx_c = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(pick_folder_dialog());
+                                ctx_c.request_repaint();
+                            });
+                        }
+                        let btn_lbl = if self.hygiene_busy { "Scanning..." } else { "Scan Hygiene" };
+                        if ui.add_enabled(!self.hygiene_busy && !self.hygiene_input.trim().is_empty(), egui::Button::new(btn_lbl).small()).clicked() {
+                            let target = PathBuf::from(self.hygiene_input.trim());
+                            let (tx, rx) = mpsc::channel();
+                            self.hygiene_rx = Some(rx);
+                            self.hygiene_busy = true;
+                            let ctx_c = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(pro_tools::scan_hygiene(&target, 200));
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    });
+                    if !self.hygiene_items.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.hygiene_filter, None, "All");
+                            for k in [HygieneKind::EmptyDir, HygieneKind::ZeroByteFile, HygieneKind::CorruptMedia, HygieneKind::DeadLink] {
+                                ui.selectable_value(&mut self.hygiene_filter, Some(k), k.label());
+                            }
+                        });
+                    }
+                    if let Some(ref s) = self.hygiene_status {
+                        ui.label(RichText::new(s).size(11.5).color(status_safe()));
+                    }
+                    let mut remove_hyg: Option<PathBuf> = None;
+                    for item in self
+                        .hygiene_items
+                        .iter()
+                        .filter(|i| self.hygiene_filter.is_none() || self.hygiene_filter == Some(i.kind))
+                        .take(40)
+                        .cloned()
+                    {
+                        ui.push_id(&item.path, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(item.kind.label()).size(11.0).color(status_warn()));
+                                ui.label(RichText::new(&item.name).strong().color(text_primary()));
+                                if item.size_bytes > 0 {
+                                    ui.label(RichText::new(format_bytes(item.size_bytes)).monospace().size(11.0).color(text_muted()));
+                                }
+                                if ui.small_button("Recycle").clicked() && trash::delete(&item.path).is_ok() {
+                                    remove_hyg = Some(item.path.clone());
+                                }
+                                if ui.small_button("Open").clicked() {
+                                    open_in_explorer(&item.path);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(rp) = remove_hyg {
+                        self.hygiene_items.retain(|i| i.path != rp);
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Section 10: Wi-Fi LAN Offload Receiver (Android -> PC)
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Wi-Fi LAN Offload Receiver (Android -> PC)")
+                                .size(13.5)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        if self.offload_server.is_some() {
+                            if ui.small_button("Stop Receiver").clicked() {
+                                if let Some(srv) = self.offload_server.take() {
+                                    srv.stop();
+                                }
+                                self.offload_status = Some("LAN receiver stopped.".to_string());
+                            }
+                        } else if ui.small_button("Start Receiver").clicked() {
+                            match lan_offload::start_offload_server() {
+                                Ok(srv) => {
+                                    self.offload_status = Some("Listening for Android DiskManagement uploads on LAN.".to_string());
+                                    self.offload_server = Some(srv);
+                                }
+                                Err(e) => self.offload_status = Some(e),
+                            }
+                        }
+                        if ui.small_button("Open Offload Folder").clicked() {
+                            let dir = self
+                                .offload_server
+                                .as_ref()
+                                .map(|s| s.offload_dir.clone())
+                                .unwrap_or_else(lan_offload::default_offload_dir);
+                            open_in_explorer(&dir);
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Transfer heavy phone photos/videos directly to this PC over local Wi-Fi with automatic SHA-256 verification.")
+                            .size(11.5)
+                            .color(text_muted()),
+                    );
+                    if let Some(ref srv) = self.offload_server {
+                        let url = srv.url();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("PC URL:").strong().color(text_primary()));
+                            ui.label(RichText::new(&url).monospace().color(status_safe()));
+                            if ui.small_button("Copy URL").clicked() {
+                                ui.ctx().copy_text(url);
+                            }
+                            ui.label(RichText::new("Pairing PIN:").strong().color(text_primary()));
+                            ui.label(RichText::new(&srv.pin).monospace().size(13.0).color(status_warn()));
+                            if ui.small_button("Copy PIN").clicked() {
+                                ui.ctx().copy_text(srv.pin.clone());
+                            }
+                        });
+                        let rec = srv.received_snapshot();
+                        for rf in rec.iter().take(10) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&rf.received_at).size(11.0).monospace().color(text_dim()));
+                                ui.label(RichText::new(&rf.name).strong().color(text_primary()));
+                                ui.label(RichText::new(format_bytes(rf.bytes)).monospace().size(11.5).color(status_safe()));
+                                ui.label(RichText::new(format!("sha:{}..", &rf.sha256[..rf.sha256.len().min(8)])).monospace().size(10.5).color(text_dim()));
+                                if ui.small_button("Show").clicked() {
+                                    open_in_explorer(&rf.path);
+                                }
+                            });
+                        }
+                    } else if let Some(ref s) = self.offload_status {
+                        ui.label(RichText::new(s).size(11.5).color(text_muted()));
                     }
                 });
             });
