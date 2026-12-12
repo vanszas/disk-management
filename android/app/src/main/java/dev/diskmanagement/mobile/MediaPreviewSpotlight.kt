@@ -689,6 +689,8 @@ internal fun MediaPreviewSpotlight(
                     }
                 }
 
+                PreviewActions(entry, showOpen = false)
+                CreateZipAction(entry)
                 if (!entry.isProtected && entry.path != null) {
                     if (onTrashMedia != null &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -699,12 +701,12 @@ internal fun MediaPreviewSpotlight(
                                 if (onTrashMedia(entry)) {
                                     onDismiss()
                                 } else {
-                                    statusNotice = "MediaStore URI unavailable for 30-day Trash; use Delete instead."
+                                    statusNotice = "MediaStore URI unavailable for 30-day Trash; use the app Trash instead."
                                 }
                             },
                             border = BorderStroke(1.dp, c.warn),
                             shape = RoundedCornerShape(999.dp)
-                        ) { Text("Move to Trash (30d)", color = c.warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                        ) { Text("Move to System Trash", color = c.warn, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                     }
                     if (!entry.folder && onShredEntry != null) {
                         if (confirmShred) {
@@ -744,7 +746,7 @@ internal fun MediaPreviewSpotlight(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = c.destructive, contentColor = Color.White),
                             shape = RoundedCornerShape(999.dp)
-                        ) { Text("Confirm Delete", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("Confirm Move", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                         OutlinedButton(
                             onClick = { confirmDelete = false },
                             border = BorderStroke(1.dp, c.border),
@@ -755,7 +757,7 @@ internal fun MediaPreviewSpotlight(
                             onClick = { confirmDelete = true },
                             colors = ButtonDefaults.buttonColors(containerColor = c.destructive.copy(alpha = 0.16f), contentColor = c.destructive),
                             shape = RoundedCornerShape(999.dp)
-                        ) { Text("Delete", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("Move to App Trash", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
                 }
             }

@@ -217,7 +217,7 @@ internal fun DuplicatesScreen(
                     titleContentColor = c.destructive,
                     textContentColor = c.fg,
                     title = { Text("Delete ${simSel.size} Similar Photos?") },
-                    text = { Text("Permanently remove ${simSel.size} selected similar photos totaling ${fmtBytes(simSelBytes)}?") },
+                    text = { Text("Move to Trash ${simSel.size} selected similar photos totaling ${fmtBytes(simSelBytes)}?") },
                     confirmButton = {
                         Button(
                             onClick = {
@@ -226,7 +226,7 @@ internal fun DuplicatesScreen(
                                 selectedSimilarIds.clear()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = c.destructive, contentColor = Color.White)
-                        ) { Text("Delete Selected", fontWeight = FontWeight.Bold) }
+                        ) { Text("Move to Trash", fontWeight = FontWeight.Bold) }
                     },
                     dismissButton = { TextButton(onClick = { confirmSimilarBatch = false }) { Text("Cancel", color = c.fg) } }
                 )
@@ -454,7 +454,7 @@ internal fun DuplicatesScreen(
             textContentColor = c.fg,
             title = { Text("Delete ${selectedEntries.size} Duplicate Files?") },
             text = {
-                Text("This permanently removes ${selectedEntries.size} selected copies and reclaims ${fmtBytes(selectedBytes)}. At least one copy in each group stays untouched unless all were checked.")
+                Text("Move ${selectedEntries.size} copies (${fmtBytes(selectedBytes)}) to Trash. At least one verified copy stays in each group.")
             },
             confirmButton = {
                 Button(
@@ -464,7 +464,7 @@ internal fun DuplicatesScreen(
                         selectedIds.clear()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = c.destructive, contentColor = Color.White)
-                ) { Text("Delete Selected", fontWeight = FontWeight.Bold) }
+                ) { Text("Move to Trash", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmBatch = false }) { Text("Cancel", color = c.fg) }
@@ -634,7 +634,7 @@ internal fun HeavyFilesScreen(
             titleContentColor = c.destructive,
             textContentColor = c.fg,
             title = { Text("Delete ${selectedEntries.size} Heavy Files?") },
-            text = { Text("Permanently remove ${selectedEntries.size} selected files totaling ${fmtBytes(selectedBytes)}?") },
+            text = { Text("Move to Trash ${selectedEntries.size} selected files totaling ${fmtBytes(selectedBytes)}?") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -643,7 +643,7 @@ internal fun HeavyFilesScreen(
                         selectedIds.clear()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = c.destructive, contentColor = Color.White)
-                ) { Text("Delete Selected", fontWeight = FontWeight.Bold) }
+                ) { Text("Move to Trash", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmBatch = false }) { Text("Cancel", color = c.fg) }

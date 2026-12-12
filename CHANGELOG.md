@@ -4,6 +4,24 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.1] - 2026-12-12
+
+### Windows and Android
+- File and folder menus now expose selection and ZIP actions directly in Disk Usage.
+- **Back to folder** exits a file-type filter and restores the previous List or Treemap for the same scan location.
+- **Overview → File types** filters extensions and opens their files from the saved scan.
+- **Create ZIP** supports files and folders with optional AES-256 passwords. Open a ZIP to browse and extract it.
+- **Disk Usage → Select items** moves checked local files and folders to Trash or Recycle Bin after confirmation.
+
+### Windows
+- **Windows profile protection** blocks selecting or recycling whole profile folders, the Users root, and ProgramData. Protected rows show a warning label.
+- **Batch Recycle Bin** requires a path review and skips folders with protected, redirected, or unreadable contents.
+- **File type lists** align extensions and file counts on the left, with sizes and disk shares on the right. Wide layouts add proportional usage bars.
+- **Largest file types** in Overview filters the biggest extensions and opens their files from the saved scan. By Type reuses background counts and renders only visible rows.
+- **Disk Usage → By Type** opens all files with the selected extension in the current folder and its subfolders.
+- **System Tools → Recycle Bin** previews recycled items and restores them to their original location.
+- **Browse ZIP** lists archive contents and extracts them into a new folder next to the ZIP.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added

@@ -216,15 +216,12 @@ pub fn scan_corpse_folders(min_bytes: u64) -> Vec<CorpseItem> {
 pub fn aggregate_by_extension(files: &BTreeMap<PathBuf, u64>, prefix: &Path) -> Vec<ExtensionStat> {
     let mut map: HashMap<String, (u64, u64)> = HashMap::new();
     let mut total_bytes = 0u64;
-    for (path, &size) in files {
-        if !path.starts_with(prefix) {
-            continue;
-        }
+    for (path, &size) in files.range(prefix.to_owned()..).take_while(|(path, _)| path.starts_with(prefix)) {
         total_bytes = total_bytes.saturating_add(size);
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| format!(".{}", e.to_ascii_lowercase()))
+            .map(|e| format!(".{}", e.to_lowercase()))
             .filter(|e| e.len() > 1)
             .unwrap_or_else(|| "(no ext)".to_owned());
         let entry = map.entry(ext).or_insert((0, 0));

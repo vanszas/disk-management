@@ -503,7 +503,7 @@ internal class LocalStorageScanner(private val rootDir: File) {
         hash(first).contentEquals(hash(second))
     }.getOrDefault(false)
 
-    fun deleteEntry(entry: Entry): Boolean {
+    fun deleteEntry(entry: Entry, trash: MobileTrash? = null): Boolean {
         val raw = entry.path ?: return false
         val file = File(raw)
         if (entry.isProtected || isProtectedPath(file)) return false
@@ -516,8 +516,9 @@ internal class LocalStorageScanner(private val rootDir: File) {
                 if (file.walkTopDown().onFail { _, error -> throw error }.any {
                     it.canonicalPath != it.absolutePath || isProtectedPath(it)
                 }) return false
-                file.deleteRecursively()
-            } else file.delete()
+            }
+            if (trash != null) trash.move(file)
+            else if (file.isDirectory) file.deleteRecursively() else file.delete()
         }.getOrDefault(false)
     }
 

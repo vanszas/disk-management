@@ -12,6 +12,8 @@ pub struct TreemapRect {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreemapAction {
+    Select(PathBuf, bool),
+    Archive(PathBuf, bool),
     None,
     Drill(PathBuf),
     Scan(PathBuf),
@@ -190,6 +192,8 @@ pub fn render(
     current_folder: &Path,
     enabled: bool,
     demo_hover_row: Option<usize>,
+    selection: &std::collections::BTreeMap<PathBuf, bool>,
+    selecting: bool,
 ) -> TreemapRenderOut {
     let mut out = TreemapRenderOut {
         action: TreemapAction::None,
@@ -355,8 +359,16 @@ pub fn render(
                     }
                 }
 
+                let selected = selection.contains_key(path);
+                let safe = enabled && (resp.hovered() || resp.secondary_clicked()) &&
+                    crate::safety::classify_path_safety(path).protected_reason().is_none();
+                if selected {
+                    ui.painter().rect_stroke(resp.rect, 4.0, Stroke::new(2.0, crate::ui::theme::accent()), egui::StrokeKind::Inside);
+                }
                 if resp.clicked() {
-                    if *is_folder {
+                    if selecting {
+                        if safe { out.action = TreemapAction::Select(path.clone(), *is_folder); }
+                    } else if *is_folder {
                         out.action = TreemapAction::Drill(path.clone());
                     } else {
                         out.action = TreemapAction::Preview(path.clone(), *bytes, false);
@@ -370,6 +382,17 @@ pub fn render(
                             .size(11.5)
                             .color(fg_muted),
                     );
+                    ui.separator();
+                    let safe = enabled && crate::safety::classify_path_safety(path).protected_reason().is_none();
+                    if ui.add_enabled(safe, egui::Button::new(if selected { "Deselect" } else { "Select" })).clicked() {
+                        out.action = TreemapAction::Select(path.clone(), *is_folder);
+                        ui.close();
+                    }
+                    let zip = !*is_folder && crate::ui::zip_tools::is_zip(path);
+                    if ui.add_enabled(zip || safe, egui::Button::new(if zip { "Extract ZIP…" } else { "Create ZIP…" })).clicked() {
+                        out.action = TreemapAction::Archive(path.clone(), *is_folder);
+                        ui.close();
+                    }
                     ui.separator();
                     if ui.button(if *is_folder { "Focus / Inspect…" } else { "Preview / Play…" }).clicked() {
                         out.action = TreemapAction::Preview(path.clone(), *bytes, *is_folder);

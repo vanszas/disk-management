@@ -2,6 +2,7 @@
 
 package dev.diskmanagement.mobile
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -71,6 +73,9 @@ internal fun UsageScreen(
     canGoBack: Boolean,
     onToggleFocusBar: () -> Unit,
     onDeleteEntry: (Entry) -> Boolean,
+    onBatchTrash: (List<Entry>, Boolean) -> Unit,
+    deleting: Boolean,
+    reviewOpen: Boolean,
     onNeedScan: () -> Unit
 ) {
     val c = LocalDmColors.current
@@ -99,11 +104,65 @@ internal fun UsageScreen(
 
     val safeFolder = currentFolder.coerceIn(0, scan.entries.lastIndex)
     val current = scan.entries[safeFolder]
+    val context = LocalContext.current
+    val tree = LocalPreviewTree.current
+    var archive by remember { mutableStateOf<Entry?>(null) }
+    var tileMenu by remember { mutableStateOf<Entry?>(null) }
     val review = LocalFileReview.current
-    var viewMode by remember { mutableStateOf(UsageViewMode.LIST) }
-    var search by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(FileFilter.ALL) }
+    val scopeId = scan.entries.first().id
+    var viewMode by remember(scopeId) { mutableStateOf(UsageViewMode.LIST) }
+    var browseMode by remember(scopeId) { mutableStateOf(UsageViewMode.LIST) }
+    var search by remember(scopeId, current.id) { mutableStateOf("") }
+    var filter by remember(scopeId, current.id) { mutableStateOf(FileFilter.ALL) }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember(scan, safeFolder) { mutableStateOf<Map<String, Entry>>(emptyMap()) }
+    var confirmBatch by remember { mutableStateOf(false) }
+    val documentMode = scan.entries.first().path == null
+    fun toggle(entry: Entry) {
+        if (entry.isProtected) return
+        selected = if (entry.id in selected) selected - entry.id else selected + (entry.id to entry)
+    }
+    val latestToggle = rememberUpdatedState<(Entry) -> Unit>(::toggle)
+    var selectedExtension by remember(scopeId, current.id) { mutableStateOf<String?>(null) }
+    val inTypeView = selectedExtension != null || viewMode == UsageViewMode.TYPES
+    fun returnToFolder(mode: UsageViewMode = browseMode) {
+        selectedExtension = null
+        search = ""
+        filter = FileFilter.ALL
+        viewMode = mode
+        if (mode != UsageViewMode.TYPES) browseMode = mode
+    }
+    fun goToFolder(index: Int) {
+        returnToFolder()
+        if (index != safeFolder) onNavigateFolder(index)
+    }
+    fun goBack() {
+        if (inTypeView) returnToFolder()
+        else if (canGoBack) onBackStep()
+    }
+    BackHandler(enabled = inTypeView && !reviewOpen && !confirmBatch) { returnToFolder() }
     var focusedIndex by remember(safeFolder) { mutableStateOf<Int?>(null) }
+
+    archive?.let { entry ->
+        if (!entry.folder && fileExtension(entry.name) == ".zip") {
+            ZipBrowser(entry.name, { entry.previewFile(context) }, entry.documentUri(tree)) { archive = null }
+        } else {
+            CreateZipAction(entry, fromMenu = true) { archive = null }
+        }
+    }
+    tileMenu?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { tileMenu = null },
+            title = { Text(entry.name) },
+            text = {
+                UsageItemActions(entry, entry.id in selected, deleting,
+                    onSelect = { selecting = true; toggle(entry); tileMenu = null },
+                    onArchive = { archive = entry; tileMenu = null },
+                    onPreview = { tileMenu = null; review(entry) })
+            },
+            confirmButton = { TextButton(onClick = { tileMenu = null }) { Text("Close") } }
+        )
+    }
 
     val breadcrumbs = remember(scan, safeFolder) {
         val trail = mutableListOf<Pair<Int, String>>()
@@ -117,11 +176,21 @@ internal fun UsageScreen(
         trail.reversed()
     }
 
-    val children = remember(scan, safeFolder, search, filter) {
+    val inFolder = remember(scan, safeFolder) {
+        val included = BooleanArray(scan.entries.size)
+        included[safeFolder] = true
+        for (i in safeFolder + 1 until scan.entries.size) {
+            included[i] = included.getOrElse(scan.entries[i].parent) { false }
+        }
+        included
+    }
+
+    val children = remember(scan, safeFolder, search, filter, selectedExtension) {
         val q = search.trim().lowercase()
         scan.entries.withIndex()
-            .filter { (_, e) ->
-                e.parent == safeFolder &&
+            .filter { (index, e) ->
+                val ext = selectedExtension
+                (if (ext == null) e.parent == safeFolder else inFolder[index] && !e.folder && fileExtension(e.name) == ext) &&
                     matchesFilter(e, filter) &&
                     (q.isEmpty() || e.name.lowercase().contains(q))
             }
@@ -141,9 +210,13 @@ internal fun UsageScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            PillChip("← Back", selected = false, onClick = { if (canGoBack) onBackStep() })
-            PillChip("↑ Up", selected = false, onClick = { if (current.parent >= 0) onNavigateFolder(current.parent) })
-            PillChip("Root", selected = safeFolder == 0, onClick = { onNavigateFolder(0) })
+            if (canGoBack || inTypeView) {
+                PillChip("← Back", selected = false, onClick = ::goBack)
+            }
+            if (current.parent >= 0) {
+                PillChip("↑ Up", selected = false, onClick = { goToFolder(current.parent) })
+            }
+            PillChip("Root", selected = safeFolder == 0 && !inTypeView, onClick = { goToFolder(0) })
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -157,7 +230,13 @@ internal fun UsageScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (active) c.primary else Color.Transparent)
-                            .clickable { viewMode = m }
+                            .clickable {
+                                if (inTypeView || m == UsageViewMode.TYPES) returnToFolder(m)
+                                else {
+                                    viewMode = m
+                                    browseMode = m
+                                }
+                            }
                             .padding(horizontal = 11.dp, vertical = 5.dp)
                     ) {
                         Text(
@@ -186,7 +265,7 @@ internal fun UsageScreen(
                     fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { onNavigateFolder(nodeIdx) }
+                        .clickable { goToFolder(nodeIdx) }
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 )
                 if (!isLast) Text("›", color = c.dim, fontSize = 12.sp)
@@ -232,7 +311,19 @@ internal fun UsageScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             FileFilter.entries.forEach { f ->
-                PillChip(f.label, selected = filter == f, onClick = { filter = f })
+                PillChip(f.label, selected = filter == f, onClick = { filter = f; selectedExtension = null })
+            }
+        }
+
+        if (inTypeView) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                PillChip("← Back to folder", selected = false, onClick = { returnToFolder() })
+                selectedExtension?.let { ext ->
+                    Text("$ext · ${children.size} files", color = c.muted, modifier = Modifier.padding(top = 5.dp))
+                }
             }
         }
 
@@ -278,6 +369,36 @@ internal fun UsageScreen(
             }
         }
 
+        if (viewMode != UsageViewMode.TYPES) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(enabled = !deleting, onClick = {
+                        selecting = !selecting
+                        if (!selecting) selected = emptyMap()
+                    }) { Text(if (selecting) "Done" else "Select items") }
+                    if (selecting) TextButton(enabled = selected.isNotEmpty() && !deleting,
+                        onClick = { confirmBatch = true }) { Text(if (documentMode) "Delete selected (${selected.size})" else "Trash selected (${selected.size})") }
+                }
+                if (confirmBatch) AlertDialog(
+                    onDismissRequest = { confirmBatch = false },
+                    title = { Text(if (documentMode) "Permanently delete ${selected.size} items?" else "Move ${selected.size} items to Trash?") },
+                    text = { Text(if (documentMode) {
+                        "The document provider will delete these items, including selected folder contents. This action cannot be undone in DiskManagement."
+                    } else {
+                        "Selected folders include all their contents. Restore items from More → Trash."
+                    }) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            onBatchTrash(selected.values.toList(), documentMode)
+                            selected = emptyMap()
+                            selecting = false
+                            confirmBatch = false
+                        }) { Text(if (documentMode) "Delete permanently" else "Move to Trash") }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmBatch = false }) { Text("Cancel") } }
+                )
+
+        }
+
         when (viewMode) {
             UsageViewMode.LIST -> {
                 LazyColumn(
@@ -310,8 +431,10 @@ internal fun UsageScreen(
                                 .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
                                 .clickable {
                                     focusedIndex = entryIdx
-                                    if (entry.folder && !entry.isProtected) {
-                                        onNavigateFolder(entryIdx)
+                                    if (selecting) {
+                                        toggle(entry)
+                                    } else if (entry.folder && !entry.isProtected) {
+                                        goToFolder(entryIdx)
                                     } else {
                                         review(entry)
                                     }
@@ -320,7 +443,11 @@ internal fun UsageScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            MediaThumbnail(entry)
+                            if (selecting) Checkbox(
+                                checked = entry.id in selected,
+                                enabled = !entry.isProtected && !deleting,
+                                onCheckedChange = { toggle(entry) }
+                            ) else MediaThumbnail(entry)
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -356,14 +483,17 @@ internal fun UsageScreen(
                                     fontSize = 10.sp
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(c.elevated)
-                                    .clickable { review(entry) }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            ) {
-                                Text("⋯", color = c.fg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            var menu by remember(entry.id) { mutableStateOf(false) }
+                            Box {
+                                TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text("⋯")
+                                }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    UsageItemActions(entry, entry.id in selected, deleting,
+                                        onSelect = { menu = false; selecting = true; toggle(entry) },
+                                        onArchive = { menu = false; archive = entry },
+                                        onPreview = { menu = false; review(entry) })
+                                }
                             }
                         }
                     }
@@ -411,25 +541,30 @@ internal fun UsageScreen(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(visible, rawRects) {
-                                    detectTapGestures { pos ->
+                                .pointerInput(visible, rawRects, selecting) {
+                                    fun hit(pos: Offset): Pair<Int, Entry>? {
                                         for (i in visible.indices) {
                                             val rx = rawRects[i * 4] * size.width
                                             val ry = rawRects[i * 4 + 1] * size.height
                                             val rw = rawRects[i * 4 + 2] * size.width
                                             val rh = rawRects[i * 4 + 3] * size.height
                                             if (pos.x in rx..(rx + rw) && pos.y in ry..(ry + rh)) {
-                                                val (idx, entry) = visible[i]
-                                                focusedIndex = idx
-                                                if (entry.folder && !entry.isProtected) {
-                                                    onNavigateFolder(idx)
-                                                } else {
-                                                    review(entry)
-                                                }
-                                                break
+                                                return visible[i].let { it.index to it.value }
                                             }
                                         }
+                                        return null
                                     }
+                                    detectTapGestures(
+                                        onLongPress = { pos -> tileMenu = hit(pos)?.second },
+                                        onTap = { pos ->
+                                            hit(pos)?.let { (idx, entry) ->
+                                                focusedIndex = idx
+                                                if (selecting) latestToggle.value(entry)
+                                                else if (entry.folder && !entry.isProtected) goToFolder(idx)
+                                                else review(entry)
+                                            }
+                                        }
+                                    )
                                 }
                         ) {
                             val totalInView = visible.sumOf { it.value.total }.coerceAtLeast(1L).toFloat()
@@ -488,23 +623,10 @@ internal fun UsageScreen(
                     var totalBytes = 0L
                     for (i in 1 until scan.entries.size) {
                         val e = scan.entries[i]
-                        if (e.folder) continue
-                        var cursor = e.parent
-                        var underCurrent = false
-                        var guard = 0
-                        while (cursor >= 0 && cursor < scan.entries.size && guard++ < 64) {
-                            if (cursor == safeFolder) {
-                                underCurrent = true
-                                break
-                            }
-                            cursor = scan.entries[cursor].parent
-                        }
-                        if (!underCurrent && safeFolder != 0) continue
+                        if (e.folder || !inFolder[i]) continue
                         val sz = e.size ?: e.total
                         totalBytes += sz
-                        val ext = e.name.substringAfterLast('.', "").lowercase().let {
-                            if (it.isEmpty() || it.length > 10) "(no ext)" else ".$it"
-                        }
+                        val ext = fileExtension(e.name)
                         val prev = map[ext]
                         map[ext] = ((prev?.first ?: 0L) + sz) to ((prev?.second ?: 0) + 1)
                     }
@@ -512,7 +634,6 @@ internal fun UsageScreen(
                     map.entries
                         .map { (ext, pair) -> Triple(ext, pair.first, pair.second to ((pair.first * 100f) / denom)) }
                         .sortedByDescending { it.second }
-                        .take(50)
                 }
 
                 LazyColumn(
@@ -532,7 +653,8 @@ internal fun UsageScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    search = if (ext == "(no ext)") "" else ext
+                                    search = ""
+                                    selectedExtension = ext
                                     filter = FileFilter.ALL
                                     viewMode = UsageViewMode.LIST
                                 },
@@ -558,5 +680,33 @@ internal fun UsageScreen(
                 }
             }
         }
+    }
+}
+
+internal fun fileExtension(name: String): String {
+    val separator = name.lastIndexOf('.')
+    return if (separator <= 0 || separator == name.lastIndex) "(no ext)"
+        else name.substring(separator).lowercase()
+}
+
+
+@Composable
+private fun UsageItemActions(
+    entry: Entry,
+    selected: Boolean,
+    busy: Boolean,
+    onSelect: () -> Unit,
+    onArchive: () -> Unit,
+    onPreview: () -> Unit
+) {
+    val zip = !entry.folder && fileExtension(entry.name) == ".zip"
+    Column {
+        DropdownMenuItem(text = { Text(if (selected) "Deselect" else "Select") },
+            enabled = !entry.isProtected && !busy, onClick = onSelect)
+        if (zip || entry.path != null) DropdownMenuItem(
+            text = { Text(if (zip) "Extract ZIP…" else "Create ZIP…") },
+            enabled = !entry.isProtected && !busy, onClick = onArchive)
+        DropdownMenuItem(text = { Text(if (entry.folder) "Inspect folder" else "Preview file") },
+            onClick = onPreview)
     }
 }

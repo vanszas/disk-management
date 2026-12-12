@@ -17,6 +17,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+struct RecyclePreview {
+    item: RecycleBinEntry,
+    pending: Option<Receiver<Option<egui::ColorImage>>>,
+    texture: Option<egui::TextureHandle>,
+}
+
 pub struct SystemToolsView {
     lock_input: String,
     locks: Vec<LockingProcess>,
@@ -55,6 +61,8 @@ pub struct SystemToolsView {
     recycle_loaded: bool,
     recycle_busy: bool,
     recycle_filter: String,
+    recycle_page: usize,
+    recycle_preview: Option<RecyclePreview>,
     recycle_status: Option<String>,
     recycle_rx: Option<Receiver<Result<Vec<RecycleBinEntry>, String>>>,
     restore_rx: Option<Receiver<(String, Result<(), String>)>>,
@@ -120,6 +128,8 @@ impl Default for SystemToolsView {
             recycle_loaded: false,
             recycle_busy: false,
             recycle_filter: String::new(),
+            recycle_page: 0,
+            recycle_preview: None,
             recycle_status: None,
             recycle_rx: None,
             restore_rx: None,
@@ -365,9 +375,124 @@ impl SystemToolsView {
         self.recycle_busy = true;
         let ctx_c = ctx.clone();
         thread::spawn(move || {
-            let _ = tx.send(advanced::list_recycle_bin(80));
+            let _ = tx.send(advanced::list_recycle_bin());
             ctx_c.request_repaint();
         });
+    }
+
+    fn render_recycle_bin(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Recycle Bin");
+                let label = if self.recycle_busy { "Working…" } else if self.recycle_loaded { "Refresh" } else { "Load items" };
+                if ui.add_enabled(!self.recycle_busy, egui::Button::new(label)).clicked() {
+                    self.start_recycle_scan(ctx);
+                }
+                if ui.button("Open in Explorer").clicked() {
+                    crate::actions::open_recycle_bin();
+                }
+            });
+            if let Some(status) = &self.recycle_status {
+                ui.label(status);
+            }
+            if !self.recycle_loaded {
+                ui.weak("Preview and restore files still in the Windows Recycle Bin.");
+                return;
+            }
+            if ui.add(egui::TextEdit::singleline(&mut self.recycle_filter)
+                .hint_text("Find recycled files")
+                .desired_width(ui.available_width().min(260.0))).changed()
+            {
+                self.recycle_page = 0;
+            }
+            let query = self.recycle_filter.trim().to_lowercase();
+            let matches: Vec<_> = self.recycle_entries.iter().filter(|item| {
+                query.is_empty() || item.name.to_lowercase().contains(&query)
+                    || item.original_parent.to_string_lossy().to_lowercase().contains(&query)
+            }).collect();
+            let pages = matches.len().div_ceil(15).max(1);
+            self.recycle_page = self.recycle_page.min(pages - 1);
+            if matches.is_empty() {
+                ui.weak("No matching items in the Recycle Bin.");
+            }
+            if pages > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(self.recycle_page > 0, egui::Button::new("Previous")).clicked() {
+                        self.recycle_page -= 1;
+                    }
+                    ui.label(format!("Page {} of {pages}", self.recycle_page + 1));
+                    if ui.add_enabled(self.recycle_page + 1 < pages, egui::Button::new("Next")).clicked() {
+                        self.recycle_page += 1;
+                    }
+                });
+            }
+            for item in matches.into_iter().skip(self.recycle_page * 15).take(15) {
+                ui.push_id(&item.id, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(&item.name).clicked() {
+                            let (tx, rx) = mpsc::channel();
+                            let path = PathBuf::from(&item.raw.id);
+                            let ctx = ctx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(super::preview::load_shell_thumbnail(&path, 420, 240));
+                                ctx.request_repaint();
+                            });
+                            self.recycle_preview = Some(RecyclePreview { item: item.clone(), pending: Some(rx), texture: None });
+                        }
+                        ui.weak(&item.deleted_label);
+                    });
+                });
+            }
+        });
+
+        if let Some(preview) = &mut self.recycle_preview {
+            if let Some(receiver) = &preview.pending {
+                match receiver.try_recv() {
+                    Ok(image) => {
+                        preview.texture = image.map(|image| ctx.load_texture("recycle_thumbnail", image, egui::TextureOptions::LINEAR));
+                        preview.pending = None;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => preview.pending = None,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            let dialog = egui::Modal::new(egui::Id::unique("recycle_preview")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 40.0).clamp(160.0, 440.0));
+                ui.heading(&preview.item.name);
+                ui.label(format!("Original location: {}", preview.item.raw.original_path().display()));
+                ui.weak(format!("Deleted {}", preview.item.deleted_label));
+                if let Some(texture) = &preview.texture {
+                    let size = texture.size_vec2();
+                    let scale = 1.0_f32.min(ui.available_width() / size.x).min(ctx.content_rect().height() * 0.32 / size.y);
+                    ui.image((texture.id(), size * scale));
+                } else if preview.pending.is_some() {
+                    ui.spinner();
+                } else {
+                    ui.weak("Preview unavailable for this item.");
+                }
+                ui.horizontal_wrapped(|ui| (
+                    ui.button("Close").clicked(),
+                    ui.add_enabled(!self.recycle_busy, egui::Button::new("Restore to original location")).clicked(),
+                )).inner
+            });
+            let (close, restore) = dialog.inner;
+            if restore {
+                let id = preview.item.id.clone();
+                let raw = preview.item.raw.clone();
+                let (tx, rx) = mpsc::channel();
+                self.restore_rx = Some(rx);
+                self.recycle_busy = true;
+                let ctx = ctx.clone();
+                thread::spawn(move || {
+                    let _ = tx.send((id, advanced::restore_recycle_item(raw)));
+                    ctx.request_repaint();
+                });
+            }
+            if close || restore || dialog.should_close() {
+                self.recycle_preview = None;
+            }
+        }
     }
 
     pub fn render(&mut self, ui: &mut egui::Ui) {
@@ -390,6 +515,9 @@ impl SystemToolsView {
                     Some("Unlock files in use & compact WSL2 / Docker virtual disks"),
                 );
                 ui.add_space(8.0);
+
+                self.render_recycle_bin(ui, &ctx);
+                ui.add_space(10.0);
 
                 // Section 1: File Locksmith
                 card_frame().show(ui, |ui| {
@@ -897,87 +1025,6 @@ impl SystemToolsView {
                                 }
                             });
                         }
-                    }
-                });
-
-                ui.add_space(10.0);
-
-                // Section 6: In-App Recycle Bin & Restore
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("In-App Recycle Bin & Restore")
-                                .size(13.5)
-                                .strong()
-                                .color(text_primary()),
-                        );
-                        let lbl = if self.recycle_busy {
-                            "Loading..."
-                        } else if self.recycle_loaded {
-                            "Refresh Trash"
-                        } else {
-                            "Load Recycle Bin"
-                        };
-                        if ui.add_enabled(!self.recycle_busy, egui::Button::new(lbl).small()).clicked() {
-                            self.start_recycle_scan(&ctx);
-                        }
-                    });
-                    ui.label(
-                        RichText::new("Inspect recently recycled files or folders and restore them directly to their original location.")
-                            .size(11.5)
-                            .color(text_muted()),
-                    );
-                    if self.recycle_loaded {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Filter:").size(11.5).color(text_dim()));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.recycle_filter)
-                                    .hint_text("Filter recycled items...")
-                                    .desired_width(220.0),
-                            );
-                        });
-                    }
-                    if let Some(ref s) = self.recycle_status {
-                        ui.label(RichText::new(s).size(11.5).color(status_safe()));
-                    }
-                    let q = self.recycle_filter.trim().to_ascii_lowercase();
-                    let visible: Vec<RecycleBinEntry> = self
-                        .recycle_entries
-                        .iter()
-                        .filter(|e| {
-                            q.is_empty()
-                                || e.name.to_ascii_lowercase().contains(&q)
-                                || e.original_parent.display().to_string().to_ascii_lowercase().contains(&q)
-                        })
-                        .take(25)
-                        .cloned()
-                        .collect();
-                    for item in visible {
-                        ui.push_id(&item.id, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(&item.name).strong().color(text_primary()));
-                                ui.label(RichText::new(&item.deleted_label).size(11.0).monospace().color(text_dim()));
-                                if ui.add_enabled(!self.recycle_busy, egui::Button::new("Restore").small()).clicked() {
-                                    let id = item.id.clone();
-                                    let raw = item.raw.clone();
-                                    let (tx, rx) = mpsc::channel();
-                                    self.restore_rx = Some(rx);
-                                    self.recycle_busy = true;
-                                    let ctx_c = ctx.clone();
-                                    thread::spawn(move || {
-                                        let _ = tx.send((id, advanced::restore_recycle_item(raw)));
-                                        ctx_c.request_repaint();
-                                    });
-                                }
-                            });
-                            ui.label(
-                                RichText::new(format!("Original: {}", item.original_parent.display()))
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(text_dim()),
-                            );
-                        });
                     }
                 });
 

@@ -54,7 +54,11 @@ pub struct OverviewOut {
     pub on_open_growth: bool,
 }
 
-pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewOut {
+pub fn render_overview(
+    ui: &mut egui::Ui,
+    state: OverviewState<'_>,
+    render_types: impl FnOnce(&mut egui::Ui, &str),
+) -> OverviewOut {
     let mut out = OverviewOut::default();
     let light = is_light_mode();
     let selected_drive_info = state
@@ -569,6 +573,9 @@ pub fn render_overview(ui: &mut egui::Ui, state: OverviewState<'_>) -> OverviewO
         }
     }
 
+    ui.add_space(8.0);
+
+    render_types(ui, state.selected_drive);
     ui.add_space(8.0);
 
     // --- ROW 2: Compute Donut + Memory/VRAM Donut + Reclaimable Capsule Bars ---

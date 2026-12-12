@@ -172,6 +172,20 @@ pub fn classify_path_safety(path: &Path) -> PathSafety {
     }
     let env = cached_env();
     let norm = normalize_path(path);
+    if norm.as_bytes().get(1..3) == Some(b":\\") {
+        let relative = &norm[3..];
+        if relative.is_empty() {
+            return PathSafety::ProtectedSystem("Drive root");
+        }
+        if relative == "users" || relative.strip_prefix("users\\")
+            .is_some_and(|profile| !profile.is_empty() && !profile.contains('\\'))
+        {
+            return PathSafety::ProtectedSystem("Windows profile folder. Removing it can break sign-in or erase user data.");
+        }
+        if relative == "programdata" {
+            return PathSafety::ProtectedSystem("Windows shared application data folder");
+        }
+    }
     if [r"\steamapps\common", r"\xboxgames", r"\epic games", r"\gog galaxy\games"]
         .iter().any(|root| contains_segment_or_ends(&norm, root))
         || norm.get(2..).is_some_and(|root| {
@@ -421,4 +435,22 @@ pub fn classify_app_safety(
     }
 
     None
+}
+
+#[cfg(test)]
+mod protected_profile_tests {
+    use super::*;
+
+    #[test]
+    fn blocks_whole_profile_and_system_folders_without_blocking_personal_files() {
+        for path in [
+            "C:/", "C:/Users", "C:/Users/OtherAccount", "D:/Users", "C:/ProgramData",
+            "C:/Windows", "C:/Program Files", "C:/pagefile.sys", "C:/hiberfil.sys",
+        ] {
+            assert!(classify_path_safety(Path::new(path)).protected_reason().is_some(), "{path}");
+        }
+        for path in ["C:/Users/OtherAccount/Documents/report.txt", "C:/UsersBackup/project"] {
+            assert_eq!(classify_path_safety(Path::new(path)), PathSafety::UserFile, "{path}");
+        }
+    }
 }

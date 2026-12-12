@@ -16,6 +16,7 @@ mod system_tools_view;
 pub mod theme;
 pub mod tray_popup;
 mod usage_view;
+mod zip_tools;
 
 use crate::models::{
     BackgroundItem, DriveInfo, DuplicateGroup, FolderSize, NetSnapshot, RamSnapshot, ScanMessage,
@@ -504,11 +505,11 @@ impl DiskApp {
                 (PathBuf::from(r"C:\Users\Developer\Projects\game-builds"), 2 * GIB, true),
             ],
             vec![
-                ("rlib".into(), 18 * GIB),
-                ("safetensors".into(), 16 * GIB),
-                ("pack".into(), 9 * GIB),
-                ("pdb".into(), 6 * GIB),
-                ("wasm".into(), 3 * GIB),
+                ("rlib".into(), 18 * GIB, 2_431),
+                ("safetensors".into(), 16 * GIB, 24),
+                ("pack".into(), 9 * GIB, 116),
+                ("pdb".into(), 6 * GIB, 312),
+                ("wasm".into(), 3 * GIB, 870),
             ],
             96 * GIB,
             412_850,
@@ -2147,6 +2148,8 @@ impl DiskApp {
                         let telemetry = self.performance.overview_telemetry();
                         let old_drive = self.selected_drive.clone();
                         let scan_lbl = self.scan_label();
+                        let overview_root = self.scan_target();
+                        let mut open_types = false;
                         let out = render_overview(
                             ui,
                             crate::ui::overview::OverviewState {
@@ -2166,6 +2169,14 @@ impl DiskApp {
                                 telemetry: &telemetry,
                                 action_tx: &self.action_tx,
                             },
+                            |ui, selected_drive| {
+                                let root = if selected_drive == old_drive {
+                                    overview_root.as_path()
+                                } else {
+                                    std::path::Path::new(selected_drive)
+                                };
+                                open_types = self.usage_view.render_overview_types(ui, root, self.fast_mode);
+                            },
                         );
                         if self.selected_drive != old_drive {
                             self.folder_scope = None;
@@ -2175,6 +2186,13 @@ impl DiskApp {
                         }
                         if out.on_snapshot_saved.is_some() {
                             saved_snapshot = out.on_snapshot_saved;
+                        }
+                        if open_types {
+                            self.active_tab = Tab::Usage;
+                        }
+                        if let Some((path, bytes)) = self.usage_view.take_overview_preview() {
+                            self.spotlight_status = None;
+                            self.spotlight = Some(preview::SpotlightTarget::from_path(path, bytes, false, None));
                         }
                         if out.on_open_perf {
                             self.active_tab = Tab::Performance;
@@ -2266,6 +2284,12 @@ impl DiskApp {
                             }
                             usage_view::UsageAction::ResetToDrive => {
                                 self.folder_scope = None;
+                            }
+                            usage_view::UsageAction::Archive(path, folder) => {
+                                let mut target = preview::SpotlightTarget::from_path(path, 0, folder, None);
+                                target.open_archive(&ctx);
+                                self.spotlight_status = None;
+                                self.spotlight = Some(target);
                             }
                             usage_view::UsageAction::Preview(path, bytes, is_folder) => {
                                 self.spotlight_status = None;

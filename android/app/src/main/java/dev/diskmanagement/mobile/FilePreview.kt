@@ -32,18 +32,21 @@ internal val LocalFileReview = staticCompositionLocalOf<(Entry) -> Unit> { {} }
 private fun Entry.mediaType() = MimeTypeMap.getSingleton()
     .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
 
-private fun Entry.previewFile(): File? {
+internal fun Entry.previewFile(context: android.content.Context): File? {
     if (isProtected || folder) return null
     val file = path?.let(::File) ?: return null
     val root = Environment.getExternalStorageDirectory()
     val canonical = file.canonicalFile
+    val trash = context.getExternalFilesDir("trash")?.canonicalFile
+    if (trash != null && canonical == file.absoluteFile && canonical.name == "item" &&
+        canonical.parentFile?.parentFile == trash && canonical.isFile) return canonical
     return canonical.takeIf {
         it.path == file.absolutePath && it.path.startsWith(root.canonicalPath + File.separator) &&
             it.isFile && !LocalStorageScanner(root).isProtectedPath(it)
     }
 }
 
-private fun Entry.documentUri(tree: Uri?) =
+internal fun Entry.documentUri(tree: Uri?) =
     tree?.takeIf { path == null && !isProtected && !folder }
         ?.let { DocumentsContract.buildDocumentUriUsingTree(it, id) }
 
@@ -57,7 +60,7 @@ internal fun MediaThumbnail(entry: Entry, modifier: Modifier = Modifier.size(44.
         value = null
         value = withContext(Dispatchers.IO) {
             runCatching {
-                val file = entry.previewFile()
+                val file = entry.previewFile(context)
                 val uri = entry.documentUri(tree)
                 val providerThumbnail = if (Build.VERSION.SDK_INT >= 29 && uri != null) {
                     runCatching { context.contentResolver.loadThumbnail(uri, Size(pixels, pixels), null) }.getOrNull()
@@ -94,20 +97,32 @@ internal fun MediaThumbnail(entry: Entry, modifier: Modifier = Modifier.size(44.
 }
 
 @Composable
-internal fun PreviewActions(entry: Entry) {
+internal fun PreviewActions(entry: Entry, showOpen: Boolean = true) {
     if (entry.folder || entry.isProtected) return
     val context = LocalContext.current
     val tree = LocalPreviewTree.current
     var error by remember(entry) { mutableStateOf(false) }
-    TextButton(onClick = {
+    if (showOpen) TextButton(onClick = {
         error = runCatching {
             val uri = entry.documentUri(tree) ?: FileProvider.getUriForFile(
-                context, context.packageName + ".preview", requireNotNull(entry.previewFile())
+                context, context.packageName + ".preview", requireNotNull(entry.previewFile(context)), entry.name
             )
             context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(
-                uri, context.contentResolver.getType(uri) ?: entry.mediaType() ?: "application/octet-stream"
+                uri, entry.mediaType() ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
             ).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.isFailure
     }) { Text(if (entry.mediaType()?.startsWith("video/") == true) "Play video" else "Open file") }
+    if (fileExtension(entry.name) == ".zip") {
+        var browse by remember(entry) { mutableStateOf(false) }
+        TextButton(onClick = { browse = true }) { Text("Browse ZIP") }
+        if (browse) {
+            ZipBrowser(
+                name = entry.name,
+                local = { entry.previewFile(context) },
+                document = entry.documentUri(tree),
+                onClose = { browse = false }
+            )
+        }
+    }
     if (error) Text("File unavailable or no compatible app installed.", color = MaterialTheme.colorScheme.error)
 }

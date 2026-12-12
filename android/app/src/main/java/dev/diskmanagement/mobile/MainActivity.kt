@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -352,25 +354,33 @@ class MainActivity : ComponentActivity() {
                 return false
             }
             val scanner = LocalStorageScanner(activeRootDir())
-            val ok = scanner.deleteEntry(entry)
+            val ok = scanner.deleteEntry(entry, MobileTrash(this@MainActivity))
             if (ok) {
-                history = historyStore.append("Deleted ${entry.name}", 1, entry.total)
+                history = historyStore.append("Moved ${entry.name} to Trash", 1, 0L)
                 applyInMemoryDeletion(setOf(entry.id))
                 refreshDeviceState()
-                scanStatus = "Deleted ${entry.name} (${fmtBytes(entry.total)})"
+                scanStatus = "Moved ${entry.name} to Trash"
             }
             return ok
         }
 
-        fun batchDeleteItems(items: List<Entry>, actionLabel: String) {
+        fun batchDeleteItems(
+            items: List<Entry>,
+            actionLabel: String,
+            permanent: Boolean = false,
+            deleteDocuments: Boolean = false,
+            showResult: Boolean = false
+        ) {
             if (items.isEmpty() || deleting || busy || duplicateBusy) return
             val requested = items.distinctBy { it.id }
             val groups = duplicateGroups.orEmpty()
             val selectedIds = requested.map { it.id }.toSet()
+            val documentTree = safRoot.takeIf { deleteDocuments }
             deleting = true
             scope.launch {
                 val scanner = LocalStorageScanner(activeRootDir())
                 val (deletedIds, freedBytes) = withContext(Dispatchers.IO) {
+                    val trash = if (permanent) null else MobileTrash(this@MainActivity)
                     val removedIds = hashSetOf<String>()
                     var bytes = 0L
                     requested.forEach { item ->
@@ -378,7 +388,16 @@ class MainActivity : ComponentActivity() {
                         val canDelete = group == null || group.any { keeper ->
                             keeper.id !in selectedIds && scanner.stillMatches(item, keeper)
                         }
-                        if (canDelete && scanner.deleteEntry(item)) {
+                        if (!canDelete || item.isProtected) return@forEach
+                        val removed = if (item.path == null && documentTree != null) {
+                            runCatching {
+                                DocumentsContract.deleteDocument(contentResolver,
+                                    DocumentsContract.buildDocumentUriUsingTree(documentTree, item.id))
+                            }.getOrDefault(false)
+                        } else {
+                            scanner.deleteEntry(item, trash)
+                        }
+                        if (removed) {
                             removedIds += item.id
                             bytes += item.total
                         }
@@ -386,14 +405,16 @@ class MainActivity : ComponentActivity() {
                     removedIds.toSet() to bytes
                 }
                 if (deletedIds.isNotEmpty()) {
-                    history = historyStore.append(actionLabel, deletedIds.size, freedBytes)
+                    history = historyStore.append(if (permanent) actionLabel else "Moved to Trash", deletedIds.size, if (permanent) freedBytes else 0L)
                     applyInMemoryDeletion(deletedIds)
                 }
                 deleting = false
                 refreshDeviceState()
-                val removalStatus = "Removed ${deletedIds.size} items (${fmtBytes(freedBytes)}). Skipped ${requested.size - deletedIds.size}."
+                val action = if (permanent) "Removed" else "Moved to Trash:"
+                val removalStatus = "$action ${deletedIds.size} items (${fmtBytes(freedBytes)}). Skipped ${requested.size - deletedIds.size}."
                 scanStatus = removalStatus
                 duplicateStatus = removalStatus
+                if (showResult) Toast.makeText(this@MainActivity, removalStatus, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -562,7 +583,7 @@ class MainActivity : ComponentActivity() {
             val trashed = pendingTrashEntry
             pendingTrashEntry = null
             if (res.resultCode == Activity.RESULT_OK && trashed != null) {
-                history = historyStore.append("Moved ${trashed.name} to Trash", 1, trashed.total)
+                history = historyStore.append("Moved ${trashed.name} to System Trash", 1, 0L)
                 applyInMemoryDeletion(setOf(trashed.id))
                 refreshDeviceState()
                 scanStatus = "Moved ${trashed.name} to 30-day Trash."
@@ -783,13 +804,19 @@ class MainActivity : ComponentActivity() {
                             settings.edit().putBoolean("focus_bar", next).apply()
                         },
                         onDeleteEntry = ::deleteEntryAndRefresh,
+                        onBatchTrash = { entries, documentMode ->
+                            batchDeleteItems(entries, if (documentMode) "Deleted documents" else "Moved to Trash",
+                                permanent = documentMode, deleteDocuments = documentMode, showResult = true)
+                        },
+                        deleting = deleting || busy || duplicateBusy,
+                        reviewOpen = review != null,
                         onNeedScan = { tab = NavTab.OVERVIEW }
                     )
 
                     NavTab.CLEANUP -> CleanupScreen(
                         scan = scan,
                         categories = cleanupCategories,
-                        onCleanSelected = { items -> batchDeleteItems(items, "Cleanup cache") },
+                        onCleanSelected = { items -> batchDeleteItems(items, "Cleanup cache", permanent = true) },
                         onNeedScan = { tab = NavTab.OVERVIEW }
                     )
 
@@ -809,7 +836,7 @@ class MainActivity : ComponentActivity() {
                         onCancelDuplicates = { duplicateJob?.cancel() },
                         onRunSimilarPhotos = ::runSimilarPhotosCheck,
                         onCancelSimilarPhotos = { similarJob?.cancel() },
-                        onBatchDelete = ::batchDeleteItems,
+                        onBatchDelete = { items, label -> batchDeleteItems(items, label) },
                         onNeedScan = { tab = NavTab.OVERVIEW }
                     )
 
@@ -845,7 +872,7 @@ class MainActivity : ComponentActivity() {
                             settings.edit().putInt("goal_free_gb", gb).apply()
                         },
                         onLoadApps = ::loadApps,
-                        onBatchDelete = ::batchDeleteItems,
+                        onBatchDelete = { items, label -> batchDeleteItems(items, label) },
                         onOpenCleanup = { tab = NavTab.CLEANUP },
                         onOpenDuplicates = { tab = NavTab.DUPLICATES },
                         onRequestAllFilesAccess = ::openAllFilesSettings,

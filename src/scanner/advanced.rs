@@ -642,13 +642,12 @@ pub fn query_disk_health() -> Vec<DiskHealthInfo> {
     parse_disk_health_json(&String::from_utf8_lossy(&out.stdout))
 }
 
-pub fn list_recycle_bin(limit: usize) -> Result<Vec<RecycleBinEntry>, String> {
+pub fn list_recycle_bin() -> Result<Vec<RecycleBinEntry>, String> {
     let mut items =
         trash::os_limited::list().map_err(|e| format!("Failed reading Recycle Bin: {e}"))?;
     items.sort_by(|a, b| b.time_deleted.cmp(&a.time_deleted));
     Ok(items
         .into_iter()
-        .take(limit.max(1))
         .map(|raw| {
             let deleted_label = chrono::DateTime::from_timestamp(raw.time_deleted, 0)
                 .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
@@ -665,13 +664,57 @@ pub fn list_recycle_bin(limit: usize) -> Result<Vec<RecycleBinEntry>, String> {
 }
 
 pub fn restore_recycle_item(item: trash::TrashItem) -> Result<(), String> {
+    let original = item.original_path();
     trash::os_limited::restore_all(std::iter::once(item))
-        .map_err(|e| format!("Restore failed: {e}"))
+        .map_err(|e| format!("Restore failed: {e}"))?;
+    if !original.exists() {
+        return Err(format!("Windows did not restore {}. Check the original folder and permissions.", original.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "uses the Windows Recycle Bin with a generated fixture"]
+    fn windows_recycle_bin_browses_and_restores_fixture() {
+        let folder = std::env::temp_dir().join(format!(
+            "disk-management-trash-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("photo.bmp");
+        let mut bmp = [0u8; 58];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2] = 58;
+        bmp[10] = 54;
+        bmp[14] = 40;
+        bmp[18] = 1;
+        bmp[22] = 1;
+        bmp[26] = 1;
+        bmp[28] = 24;
+        bmp[34] = 4;
+        bmp[56] = 255;
+        std::fs::write(&file, bmp).unwrap();
+        trash::delete(&file).unwrap();
+        let item = list_recycle_bin().unwrap().into_iter()
+            .find(|item| item.raw.original_path() == file).expect("fixture visible in Recycle Bin");
+        assert!(!file.exists());
+        let preview = crate::ui::preview::load_shell_thumbnail(std::path::Path::new(&item.raw.id), 64, 64);
+        std::fs::write(&file, b"replacement").unwrap();
+        assert!(restore_recycle_item(item.raw.clone()).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"replacement");
+        std::fs::remove_file(&file).unwrap();
+        restore_recycle_item(item.raw).unwrap();
+        let content = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(content, bmp);
+        assert!(preview.is_some(), "Windows Shell can preview a recycled bitmap");
+    }
 
     #[test]
     fn csv_escape_handles_commas_and_quotes() {

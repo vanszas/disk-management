@@ -73,7 +73,6 @@ pub fn classify_media_kind(path: &Path, is_folder: bool) -> MediaKind {
     }
 }
 
-#[derive(Clone)]
 pub struct SpotlightTarget {
     pub path: PathBuf,
     pub name: String,
@@ -87,6 +86,7 @@ pub struct SpotlightTarget {
     pub confirm_recycle: bool,
     pub confirm_shred: bool,
     pub shrink_busy: bool,
+    zip_tools: super::zip_tools::ZipTools,
     shrink_result: Arc<Mutex<Option<Result<crate::scanner::advanced::ShrinkResult, String>>>>,
     thumb_pending: Arc<Mutex<Option<Option<egui::ColorImage>>>>,
     thumb_loaded: bool,
@@ -94,6 +94,10 @@ pub struct SpotlightTarget {
 }
 
 impl SpotlightTarget {
+    pub(super) fn open_archive(&mut self, ctx: &egui::Context) {
+        self.zip_tools.open(ctx, &self.path, self.is_folder);
+    }
+
     pub fn from_path(
         path: PathBuf,
         size_bytes: u64,
@@ -163,6 +167,7 @@ impl SpotlightTarget {
             confirm_recycle: false,
             confirm_shred: false,
             shrink_busy: false,
+            zip_tools: Default::default(),
             shrink_result: Arc::new(Mutex::new(None)),
             thumb_pending,
             thumb_loaded: !want_thumb,
@@ -184,10 +189,6 @@ pub fn load_shell_thumbnail(path: &Path, max_w: i32, max_h: i32) -> Option<egui:
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
         GetDIBits, GetObjectW, ReleaseDC,
     };
-
-    if !path.exists() {
-        return None;
-    }
 
     let hpath = HSTRING::from(path.as_os_str());
     let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -526,6 +527,8 @@ pub fn render_spotlight_overlay(
                                 });
                             });
                     }
+
+                    target.zip_tools.render(ui, &target.path, !busy && target.protected_reason.is_none());
 
                     if let Some(msg) = status {
                         ui.label(RichText::new(msg.as_str()).size(11.5).color(status_warn()));

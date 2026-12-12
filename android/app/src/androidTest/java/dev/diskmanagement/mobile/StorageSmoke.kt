@@ -4,16 +4,23 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.net.Uri
 import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import kotlinx.coroutines.runBlocking
 
 class StorageSmoke : Instrumentation() {
+    private var navigationOnly = false
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        navigationOnly = arguments?.getString("navigationOnly") == "true"
         start()
     }
 
     override fun onStart() {
         try {
+            if (!navigationOnly) {
             val today = java.time.LocalDate.of(2026, 12, 5)
             val history = listOf("2026-11-28", "2026-11-29", "2026-12-05", "2026-12-06")
                 .map { SnapshotRecord(it, 1, 10, emptyMap()) }
@@ -34,6 +41,7 @@ class StorageSmoke : Instrumentation() {
                 keeper.delete()
                 fixture.delete()
             }
+            checkFileTools()
             runBlocking {
                 val scanner = DocumentScanner(targetContext.contentResolver, Uri.parse("content://dev.diskmanagement.mobile.fixture/tree/root"))
                 val capture = scanner.scan {}
@@ -44,15 +52,188 @@ class StorageSmoke : Instrumentation() {
                 val tiles = Treemap.layout(longArrayOf(6, 3)) ?: error("JNI returned no layout")
                 check(tiles.size == 8 && kotlin.math.abs(tiles[2] * tiles[3] - 2f / 3f) < .001f)
             }
+            }
             val intent = targetContext.packageManager.getLaunchIntentForPackage(targetContext.packageName)
                 ?: error("Missing launcher")
             val activity = startActivitySync(intent)
             waitForIdleSync()
             check(!activity.isFinishing && !activity.isDestroyed)
+            checkUsageNavigation(activity as ComponentActivity)
             runOnMainSync { activity.finish() }
-            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "PASS: SAF provider scan, SHA-256, JNI treemap and Compose launch") })
+            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", if (navigationOnly) "PASS: Compose navigation and item menu" else "PASS: SAF provider scan, SHA-256, JNI treemap, Trash, ZIP, Compose launch and type navigation") })
         } catch (failure: Throwable) {
             finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", failure.stackTraceToString()) })
         }
     }
+    private fun checkUsageNavigation(activity: ComponentActivity) {
+        val entries = listOf(
+            Entry("disk", -1, "Fixture disk", true, null, total = 1536),
+            Entry("folder", 0, "Fixture folder", true, null, total = 1536),
+            Entry("photo", 1, "sample.JPG", false, 1024),
+            Entry("text", 1, "readme.txt", false, 512)
+        )
+        val fixture = Scan(entries, partial = false, unknownSizes = 0)
+        var folderChanges = 0
+        runOnMainSync {
+            activity.setContent {
+                UsageScreen(
+                    scan = fixture, currentFolder = 1, focusBarEnabled = false,
+                    onNavigateFolder = { folderChanges++ }, onBackStep = { folderChanges++ },
+                    canGoBack = true, onToggleFocusBar = {}, onDeleteEntry = { false },
+                    onBatchTrash = { _, _ -> }, deleting = false, reviewOpen = false, onNeedScan = {}
+                )
+            }
+        }
+        fun node(text: String): AccessibilityNodeInfo {
+            val deadline = android.os.SystemClock.uptimeMillis() + 5_000
+            do {
+                fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                    node ?: return null
+                    if (node.text?.toString() == text) return node
+                    for (i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+                    return null
+                }
+                val found = find(uiAutomation.rootInActiveWindow)
+                if (found != null) return found
+                android.os.SystemClock.sleep(75)
+            } while (android.os.SystemClock.uptimeMillis() < deadline)
+            fun names(node: AccessibilityNodeInfo?, depth: Int = 0): List<String> {
+                if (node == null || depth > 12) return emptyList()
+                return listOfNotNull(node.text?.toString(), node.contentDescription?.toString()) +
+                    (0 until node.childCount).flatMap { names(node.getChild(it), depth + 1) }
+            }
+            error("Missing Usage control: $text. Screen: ${names(uiAutomation.rootInActiveWindow).take(45)}")
+        }
+        fun click(text: String) {
+            var item: AccessibilityNodeInfo? = node(text)
+            while (item != null && !item.isClickable) item = item.parent
+            check(item?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { "Cannot click $text" }
+        }
+        uiAutomation.waitForIdle(300, 5_000)
+        click("Treemap")
+        click("Types")
+        click(".jpg")
+        node("sample.JPG")
+        click("← Back to folder")
+        node("≥30%")
+        node("Fixture folder")
+        click("Types")
+        click(".jpg")
+        node("sample.JPG")
+        runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+        node("≥30%")
+        click("List")
+        click("Types")
+        click(".jpg")
+        node("sample.JPG")
+        click("← Back to folder")
+        node("readme.txt")
+        node("Fixture folder")
+        click("⋯")
+        click("Select")
+        node("Delete selected (1)")
+        click("Done")
+        check(folderChanges == 0) { "Backing out of the type filter navigated out of the active folder" }
+    }
+
+    private fun checkFileTools() {
+        val root = java.nio.file.Files.createTempDirectory(targetContext.cacheDir.toPath(), "file-tools").toFile().canonicalFile
+        try {
+            check(fileExtension("PHOTO.JPG") == ".jpg")
+            check(fileExtension(".nomedia") == "(no ext)")
+            check(fileExtension("report.jpg.txt") == ".txt")
+            val original = java.io.File(root, "test.jpg").apply { writeText("photo") }
+            val scanner = LocalStorageScanner(root)
+            val trash = MobileTrash(java.io.File(root, "trash"))
+            val entry = Entry("photo", 0, original.name, false, 5L, path = original.path)
+            check(scanner.deleteEntry(entry, trash))
+            val item = trash.entries().single()
+            check(!original.exists() && item.name == original.name && item.payload.readText() == "photo")
+            original.writeText("new")
+            check(!trash.restore(item, root) && original.readText() == "new")
+            check(original.delete())
+            check(trash.restore(item, root) && original.readText() == "photo" && trash.entries().isEmpty())
+            check(scanner.deleteEntry(entry, trash))
+            check(trash.purge(trash.entries().single()) && trash.entries().isEmpty())
+
+            fun archive(name: String, path: String): java.io.File =
+                java.io.File(root, name).also { output ->
+                    java.util.zip.ZipOutputStream(output.outputStream()).use {
+                        it.putNextEntry(java.util.zip.ZipEntry(path))
+                        it.write("example".toByteArray())
+                        it.closeEntry()
+                    }
+                }
+            val destination = java.io.File(root, "unzip")
+            check(extractZip(archive("good.zip", "folder/notes.txt"), destination) == 1)
+            check(java.io.File(destination, "folder/notes.txt").readText() == "example")
+            val secret = "fixture-password".toCharArray()
+            val zipped = createZip(original.apply { writeText("secret") }, secret)
+            check(runCatching { extractZip(zipped, java.io.File(root, "wrong"), "wrong".toCharArray()) }.isFailure)
+            val unlocked = java.io.File(root, "unlocked")
+            check(extractZip(zipped, unlocked, secret) == 1)
+            check(java.io.File(unlocked, original.name).readText() == "secret")
+            secret.fill('\u0000')
+            val folder = java.io.File(root, "archive-folder").apply { mkdir() }
+            java.io.File(folder, "inside.txt").writeText("nested")
+            val folderZip = createZip(folder, charArrayOf())
+            val expanded = java.io.File(root, "folder-expanded")
+            check(extractZip(folderZip, expanded) == 2)
+            check(java.io.File(expanded, "archive-folder/inside.txt").readText() == "nested")
+            val batch = listOf(
+                Entry(original.path, 0, original.name, false, original.length(), path = original.path),
+                Entry(folder.path, 0, folder.name, true, null, path = folder.path)
+            )
+            check(batch.all { scanner.deleteEntry(it, trash) })
+            val batchTrash = trash.entries()
+            check(batchTrash.size == 2 && batchTrash.all { trash.restore(it, root) })
+            check(original.isFile && java.io.File(folder, "inside.txt").isFile)
+            val unsafe = java.io.File(root, "unsafe")
+            check(runCatching { extractZip(archive("bad.zip", "../escaped.txt"), unsafe) }.isFailure)
+            check(!unsafe.exists() && !java.io.File(root, "escaped.txt").exists())
+
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                if (android.os.Environment.isExternalStorageManager()) {
+                    val shared = android.os.Environment.getExternalStorageDirectory().canonicalFile
+                    val downloads = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                    val file = java.io.File.createTempFile("diskmanagement-trash-smoke-", ".txt", downloads).canonicalFile
+                    val deviceTrash = MobileTrash(targetContext)
+                    try {
+                        file.writeText("restore")
+                        val scanned = Entry(file.path, 0, file.name, false, file.length(), path = file.path)
+                        check(LocalStorageScanner(shared).deleteEntry(scanned, deviceTrash))
+                        val trashed = deviceTrash.entries().single { it.original == file }
+                        check(!file.exists() && deviceTrash.restore(trashed) && file.readText() == "restore")
+                    } finally {
+                        file.delete()
+                    }
+                }
+                val resolver = targetContext.contentResolver
+                val images = android.provider.MediaStore.Images.Media.getContentUri("external_primary")
+                val media = requireNotNull(resolver.insert(images, android.content.ContentValues().apply {
+                    put("_display_name", "diskmanagement-trash-smoke.jpg")
+                    put("mime_type", "image/jpeg")
+                }))
+                try {
+                    requireNotNull(resolver.openOutputStream(media)).use { output ->
+                        val bitmap = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+                        try {
+                            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, output))
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                    check(resolver.update(media, android.content.ContentValues().apply { put("is_trashed", 1) }, null, null) == 1)
+                    check(systemTrash(resolver).any { it.uri == media })
+                    check(resolver.update(media, android.content.ContentValues().apply { put("is_trashed", 0) }, null, null) == 1)
+                    check(systemTrash(resolver).none { it.uri == media })
+                } finally {
+                    resolver.delete(media, null, null)
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
 }

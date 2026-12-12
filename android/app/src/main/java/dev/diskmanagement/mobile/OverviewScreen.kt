@@ -419,6 +419,10 @@ internal fun OverviewScreen(
                 }
             }
 
+            item {
+                OverviewFileTypes(scan)
+            }
+
             // Responsive Telemetry Cards (2 columns >= 390dp, stacked vertically < 390dp)
             item {
                 val ramCard: @Composable (Modifier) -> Unit = { mod ->
