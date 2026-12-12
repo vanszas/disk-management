@@ -4,6 +4,11 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.2] - 2026-12-12
+
+### Android
+- Long-press a file or folder in Disk Usage to select it. Tap additional items to add them to the selection.
+
 ## [0.4.1] - 2026-12-12
 
 ### Windows and Android

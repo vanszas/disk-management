@@ -70,7 +70,8 @@ class StorageSmoke : Instrumentation() {
             Entry("disk", -1, "Fixture disk", true, null, total = 1536),
             Entry("folder", 0, "Fixture folder", true, null, total = 1536),
             Entry("photo", 1, "sample.JPG", false, 1024),
-            Entry("text", 1, "readme.txt", false, 512)
+            Entry("text", 1, "readme.txt", false, 512),
+            Entry("nested", 1, "Nested fixture folder", true, null)
         )
         val fixture = Scan(entries, partial = false, unknownSizes = 0)
         var folderChanges = 0
@@ -129,6 +130,16 @@ class StorageSmoke : Instrumentation() {
         click("← Back to folder")
         node("readme.txt")
         node("Fixture folder")
+        fun longPress(text: String) {
+            var item: AccessibilityNodeInfo? = node(text)
+            while (item != null && !item.isLongClickable) item = item.parent
+            check(item?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true) { "Cannot long press $text" }
+        }
+        longPress("sample.JPG")
+        node("Delete selected (1)")
+        longPress("Nested fixture folder")
+        node("Delete selected (2)")
+        click("Done")
         click("⋯")
         click("Select")
         node("Delete selected (1)")

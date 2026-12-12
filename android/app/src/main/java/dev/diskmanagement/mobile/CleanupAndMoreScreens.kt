@@ -649,7 +649,7 @@ internal fun MoreScreen(
                                 DmLogo(36.dp)
                                 Column {
                                     Text("DiskManagement Android", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Text("v0.4.1 · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
+                                    Text("v0.4.2 · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -747,7 +747,7 @@ internal fun MoreScreen(
     }
 
     if (showChangelog) {
-        var ver by remember { mutableStateOf("v0.4.1") }
+        var ver by remember { mutableStateOf("v0.4.2") }
         AlertDialog(
             onDismissRequest = { showChangelog = false },
             containerColor = c.surface,
@@ -757,11 +757,12 @@ internal fun MoreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("v0.4.1", "v0.4.0", "v0.3.2", "v0.3.1").forEach { v ->
+                        listOf("v0.4.2", "v0.4.1", "v0.4.0", "v0.3.2", "v0.3.1").forEach { v ->
                             PillChip(v, selected = ver == v, onClick = { ver = v })
                         }
                     }
                     when (ver) {
+                        "v0.4.2" -> Text("Long-press a file or folder in Disk Usage to select it. Tap other items to add them.", fontSize = 12.sp)
                         "v0.4.1", "v0.4.0" -> Text(
                             "• CorpseFinder: detect orphaned Android/media leftovers from uninstalled apps\n• Back to folder restores the original List or Treemap in the current storage scope\n• Types opens all matching files in the current folder and its subfolders\n• Preview and restore items from App Trash and accessible Android System Trash\n• Filter file types from Overview and open matching files\n• Create and extract ZIP files with optional AES-256 passwords\n• Select multiple items in Disk Usage and confirm batch deletion\n• Broken media header & 0-byte cleanup detector\n• Secure File Shredder & Wi-Fi LAN Offload (Phone -> PC with SHA-256 check)",
                             fontSize = 12.sp

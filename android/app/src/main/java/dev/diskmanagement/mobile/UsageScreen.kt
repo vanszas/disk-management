@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -119,9 +120,15 @@ internal fun UsageScreen(
     var confirmBatch by remember { mutableStateOf(false) }
     val documentMode = scan.entries.first().path == null
     fun toggle(entry: Entry) {
-        if (entry.isProtected) return
+        if (entry.isProtected || deleting) return
         selected = if (entry.id in selected) selected - entry.id else selected + (entry.id to entry)
     }
+    fun select(entry: Entry) {
+        if (entry.isProtected || deleting) return
+        selecting = true
+        selected = selected + (entry.id to entry)
+    }
+    val latestSelect = rememberUpdatedState<(Entry) -> Unit>(::select)
     val latestToggle = rememberUpdatedState<(Entry) -> Unit>(::toggle)
     var selectedExtension by remember(scopeId, current.id) { mutableStateOf<String?>(null) }
     val inTypeView = selectedExtension != null || viewMode == UsageViewMode.TYPES
@@ -327,7 +334,7 @@ internal fun UsageScreen(
             }
         }
 
-        if (focusBarEnabled && focusedEntry != null) {
+        if (focusedEntry != null && (focusBarEnabled || viewMode == UsageViewMode.TREEMAP)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -363,7 +370,7 @@ internal fun UsageScreen(
                         })
                     }
                     StatusPill("⋯", c.elevated, c.fg, c.border, modifier = Modifier.clickable {
-                        review(focusedEntry)
+                        if (viewMode == UsageViewMode.TREEMAP) tileMenu = focusedEntry else review(focusedEntry)
                     })
                 }
             }
@@ -429,7 +436,10 @@ internal fun UsageScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(bg)
                                 .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
-                                .clickable {
+                                .combinedClickable(
+                                    onLongClickLabel = "Select item",
+                                    onLongClick = if (entry.isProtected || deleting) null else ({ select(entry) }),
+                                    onClick = {
                                     focusedIndex = entryIdx
                                     if (selecting) {
                                         toggle(entry)
@@ -438,7 +448,7 @@ internal fun UsageScreen(
                                     } else {
                                         review(entry)
                                     }
-                                }
+                                })
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -555,7 +565,10 @@ internal fun UsageScreen(
                                         return null
                                     }
                                     detectTapGestures(
-                                        onLongPress = { pos -> tileMenu = hit(pos)?.second },
+                                        onLongPress = { pos -> hit(pos)?.let { (index, entry) ->
+                                            focusedIndex = index
+                                            latestSelect.value(entry)
+                                        } },
                                         onTap = { pos ->
                                             hit(pos)?.let { (idx, entry) ->
                                                 focusedIndex = idx
