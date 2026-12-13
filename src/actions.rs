@@ -136,6 +136,19 @@ pub fn open_with_default_app(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Opens the native Windows "Open with" app chooser dialog for the target file.
+pub fn open_with_app_chooser(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+    let arg = format!("shell32.dll,OpenAs_RunDLL {}", path.display());
+    Command::new("rundll32.exe")
+        .arg(arg)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed opening Windows app chooser: {e}"))
+}
+
 pub fn measure_dir_size(path: &Path) -> (u64, u64) {
     junk::dir_size_safe(path)
 }

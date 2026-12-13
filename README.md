@@ -42,7 +42,7 @@
 - **SSD / NVMe Health, Hygiene Scanner & Wi-Fi LAN Offload**: Inspect S.M.A.R.T. metrics, hidden Windows space (`hiberfil.sys`, `pagefile.sys`, `WinSxS`), Docker prune / WSL `fstrim`, empty/corrupt/dead-link hygiene issues, Recycle Bin restore, and receive phone files over local **Wi-Fi LAN Offload** with SHA-256 check.
 
 ### Android Companion App (`android/`)
-- **Signed R8 Mobile Parity & Rust JNI Core**: Full storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI (`List | Treemap | Types`), Rust JNI SHA-256 hashing, Spotlight **Media3 ExoPlayer**, **Move to Trash (30d)**, **Shred Permanently**, **Send to PC (Wi-Fi LAN Offload)**, WhatsApp/Telegram/Screenshot/CorpseFinder/Broken-media cleaners, daily **WorkManager Watchdog**, Home Widget, and zero-rate-limit in-app APK updater.
+- **Signed R8 Mobile Parity & Rust JNI Core**: Full storage scan (`MANAGE_EXTERNAL_STORAGE`), Obsidian & Emerald UI (`List | Treemap | Types`), Rust JNI SHA-256 hashing, Spotlight **Choose App to Play / Open With...**, **Move to Trash (30d)**, **Shred Permanently**, **Send to PC (Wi-Fi LAN Offload)**, WhatsApp/Telegram/Screenshot/CorpseFinder/Broken-media cleaners, daily **WorkManager Watchdog**, Home Widget, and zero-rate-limit in-app APK updater.
 - **Recycle Bin First**: Cleanup actions send items to the Windows Recycle Bin by default via [`trash`](https://crates.io/crates/trash), with critical OS paths strictly protected in [`src/safety.rs`](src/safety.rs).
 - **Smart Clean**: One-click selection of verified safe caches and stale temp items without touching user documents or OS folders.
 

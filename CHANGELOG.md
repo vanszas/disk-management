@@ -4,6 +4,11 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.15] - 2026-12-13
+
+### Changed
+- **Play & Open With System App Chooser (Android & Windows)**: Replaced Android's embedded custom Media3 player with an OS-wide **Choose App to Play / Open With...** launcher (`Intent.createChooser` with broad `video/*`, `audio/*`, `image/*`, and `text/*` intents + Android 11+ `<queries>` package visibility) so users can play movies, music, and files with any installed player app. Added **`Choose App...`** (`rundll32 shell32.dll,OpenAs_RunDLL`) right beside default open inside Windows Spotlight Preview.
+
 ## [0.4.14] - 2026-12-13
 
 - Android's header shows the full installed version. More now offers Add home screen shortcut on supported launchers.

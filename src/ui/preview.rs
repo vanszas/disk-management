@@ -1,4 +1,4 @@
-use crate::actions::{open_in_explorer, open_with_default_app};
+use crate::actions::{open_in_explorer, open_with_app_chooser, open_with_default_app};
 use crate::models::format_bytes;
 use crate::safety::classify_path_safety;
 use crate::storage::user_protected;
@@ -553,11 +553,20 @@ pub fn render_spotlight_overlay(
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new("Inspect safely in Windows default player/viewer before deleting:")
+                                        RichText::new("Play or inspect with any supporting app before deleting:")
                                             .size(12.0)
                                             .color(text_primary()),
                                     );
-                                    if toolbar_btn(ui, target.kind.play_cta(), BtnStyle::Primary, true).clicked() {
+                                    if toolbar_btn(ui, "Choose App...", BtnStyle::Primary, true)
+                                        .on_hover_text("Pick which Windows app should play or open this file")
+                                        .clicked()
+                                    {
+                                        match open_with_app_chooser(&target.path) {
+                                            Ok(()) => *status = Some(format!("Opened app chooser for {}.", target.name)),
+                                            Err(err) => *status = Some(err),
+                                        }
+                                    }
+                                    if toolbar_btn(ui, target.kind.play_cta(), BtnStyle::Secondary, true).clicked() {
                                         match open_with_default_app(&target.path) {
                                             Ok(()) => *status = Some(format!("Opened {} in default app.", target.name)),
                                             Err(err) => *status = Some(err),
@@ -584,7 +593,16 @@ pub fn render_spotlight_overlay(
                                 action = SpotlightAction::ScanFolder(target.path.clone());
                             }
                         } else {
-                            if toolbar_btn(ui, target.kind.play_cta(), BtnStyle::Primary, true).clicked() {
+                            if toolbar_btn(ui, "Choose App...", BtnStyle::Primary, true)
+                                .on_hover_text("Pick which Windows app should play or open this file")
+                                .clicked()
+                            {
+                                match open_with_app_chooser(&target.path) {
+                                    Ok(()) => *status = Some(format!("Opened app chooser for {}.", target.name)),
+                                    Err(err) => *status = Some(err),
+                                }
+                            }
+                            if toolbar_btn(ui, target.kind.play_cta(), BtnStyle::Secondary, true).clicked() {
                                 match open_with_default_app(&target.path) {
                                     Ok(()) => *status = Some(format!("Opened {} in default app.", target.name)),
                                     Err(err) => *status = Some(err),

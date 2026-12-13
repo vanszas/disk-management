@@ -2,19 +2,16 @@
 
 package dev.diskmanagement.mobile
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.webkit.MimeTypeMap
 import androidx.compose.foundation.BorderStroke
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,10 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -85,20 +80,90 @@ internal fun resolveEntryUri(context: Context, entry: Entry, safTreeUri: Uri?): 
     return null
 }
 
-internal fun openWithSystemApp(context: Context, entry: Entry, safTreeUri: Uri?): Boolean {
+internal fun openWithSystemApp(
+    context: Context,
+    entry: Entry,
+    safTreeUri: Uri?,
+    chooserTitle: String = "Open with"
+): Boolean {
     val uri = resolveEntryUri(context, entry, safTreeUri) ?: return false
     val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
-    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-        ?: context.contentResolver.getType(uri)
-        ?: "*/*"
+    val kind = classifyMediaKind(entry)
+    // Broad category MIME types ensure every installed compatible player/viewer appears in the chooser.
+    val mime = when (kind) {
+        MediaKind.VIDEO -> "video/*"
+        MediaKind.AUDIO -> "audio/*"
+        MediaKind.IMAGE -> "image/*"
+        MediaKind.TEXT -> "text/*"
+        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: context.contentResolver.getType(uri)
+            ?: "*/*"
+    }
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mime)
+        clipData = ClipData.newRawUri(entry.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+    val chooser = Intent.createChooser(intent, chooserTitle).apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (context !is android.app.Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
     return runCatching {
-        context.startActivity(Intent.createChooser(intent, "Open with"))
+        context.startActivity(chooser)
         true
     }.getOrDefault(false)
+}
+
+private suspend fun loadVideoFrameAndDuration(
+    context: Context,
+    entry: Entry,
+    uri: Uri?
+): Pair<Bitmap?, Int?> = withContext(Dispatchers.IO) {
+    val retriever = MediaMetadataRetriever()
+    try {
+        val rawPath = entry.path
+        if (rawPath != null && File(rawPath).canRead()) {
+            retriever.setDataSource(rawPath)
+        } else if (uri != null) {
+            retriever.setDataSource(context, uri)
+        } else {
+            return@withContext null to null
+        }
+        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull()
+        val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        frame to durationMs
+    } catch (_: Exception) {
+        null to null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+private suspend fun loadAudioSummary(
+    context: Context,
+    entry: Entry,
+    uri: Uri?
+): Pair<Int?, String?> = withContext(Dispatchers.IO) {
+    val retriever = MediaMetadataRetriever()
+    try {
+        val rawPath = entry.path
+        if (rawPath != null && File(rawPath).canRead()) {
+            retriever.setDataSource(rawPath)
+        } else if (uri != null) {
+            retriever.setDataSource(context, uri)
+        } else {
+            return@withContext null to null
+        }
+        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull()
+        val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+        durationMs to artist
+    } catch (_: Exception) {
+        null to null
+    } finally {
+        runCatching { retriever.release() }
+    }
 }
 
 private fun fmtMediaClock(ms: Int): String {
@@ -248,254 +313,98 @@ internal fun MediaPreviewSpotlight(
             // Media / Folder Preview Area
             when (kind) {
                 MediaKind.VIDEO -> {
-                    val fileUri = remember(entry) {
-                        entry.path?.let { Uri.fromFile(File(it)) } ?: mediaUri
-                    }
-                    var playing by remember(entry) { mutableStateOf(false) }
-                    var durationMs by remember(entry) { mutableIntStateOf(0) }
-                    var positionMs by remember(entry) { mutableIntStateOf(0) }
-                    var playError by remember(entry) { mutableStateOf<String?>(null) }
-                    val exoPlayer = remember(fileUri) {
-                        if (fileUri == null) null
-                        else ExoPlayer.Builder(context).build().apply {
-                            setMediaItem(MediaItem.fromUri(fileUri))
-                            prepare()
-                            playWhenReady = true
-                        }
+                    var thumb by remember(entry) { mutableStateOf<Bitmap?>(null) }
+                    var durationMs by remember(entry) { mutableStateOf<Int?>(null) }
+                    var loading by remember(entry) { mutableStateOf(true) }
+
+                    LaunchedEffect(entry, mediaUri) {
+                        loading = true
+                        val (bmp, dur) = loadVideoFrameAndDuration(context, entry, mediaUri)
+                        thumb = bmp
+                        durationMs = dur
+                        loading = false
                     }
 
-                    DisposableEffect(exoPlayer) {
-                        val listener = object : Player.Listener {
-                            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                                playing = isPlaying
-                            }
-
-                            override fun onPlaybackStateChanged(state: Int) {
-                                exoPlayer?.let { p ->
-                                    val d = p.duration
-                                    if (d > 0L) durationMs = d.toInt()
-                                    if (state == Player.STATE_ENDED) playing = false
-                                }
-                            }
-
-                            override fun onPlayerError(error: PlaybackException) {
-                                playError = "Media3 could not decode stream (${error.errorCodeName}). Tap 'Open with App'."
-                                playing = false
-                            }
-                        }
-                        exoPlayer?.addListener(listener)
-                        onDispose {
-                            exoPlayer?.removeListener(listener)
-                            exoPlayer?.release()
-                        }
-                    }
-
-                    LaunchedEffect(playing, exoPlayer) {
-                        while (playing && exoPlayer != null) {
-                            val d = exoPlayer.duration
-                            if (d > 0L) durationMs = d.toInt()
-                            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L).toInt()
-                            playing = exoPlayer.isPlaying
-                            delay(220L)
-                        }
-                    }
-
-                    if (exoPlayer == null || playError != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(180.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(c.elevated)
-                                .padding(14.dp)
+                                .background(c.elevated),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                playError ?: "Cannot stream this video inline. Use 'Open with App' below.",
-                                color = c.warn,
-                                fontSize = 12.sp
-                            )
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(210.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.Black),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        PlayerView(ctx).apply {
-                                            useController = false
-                                            player = exoPlayer
-                                        }
-                                    },
-                                    update = { pv -> pv.player = exoPlayer },
-                                    modifier = Modifier.fillMaxSize()
+                            when {
+                                loading -> CircularProgressIndicator(color = c.primary)
+                                thumb != null -> Image(
+                                    bitmap = thumb!!.asImageBitmap(),
+                                    contentDescription = entry.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize().padding(4.dp)
+                                )
+                                else -> Text(
+                                    "Choose your preferred video player below to watch this file.",
+                                    color = c.muted,
+                                    fontSize = 12.sp
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        if (exoPlayer.isPlaying) {
-                                            exoPlayer.pause()
-                                        } else {
-                                            if (exoPlayer.playbackState == Player.STATE_ENDED) exoPlayer.seekTo(0L)
-                                            exoPlayer.play()
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = c.primary,
-                                        contentColor = Color(0xFF06120A)
-                                    ),
-                                    shape = RoundedCornerShape(999.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                            if (durationMs != null && durationMs!! > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(8.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
-                                    Text(if (playing) "Pause" else "▶ Play", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                if (durationMs > 0) {
-                                    Slider(
-                                        value = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                                        onValueChange = { frac ->
-                                            val targetMs = (frac * durationMs).toLong()
-                                            exoPlayer.seekTo(targetMs)
-                                            positionMs = targetMs.toInt()
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = c.primary,
-                                            activeTrackColor = c.primary
-                                        )
-                                    )
-                                    Text(
-                                        "${fmtMediaClock(positionMs)} / ${fmtMediaClock(durationMs)}",
-                                        color = c.muted,
-                                        fontSize = 11.sp
-                                    )
+                                    Text(fmtMediaClock(durationMs!!), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
+                        Button(
+                            onClick = {
+                                if (!openWithSystemApp(context, entry, safTreeUri, "Play video with...")) {
+                                    statusNotice = "No installed video player app found."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = Color(0xFF06120A)),
+                            shape = RoundedCornerShape(999.dp)
+                        ) { Text("▶ Choose App to Play Video", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
                 }
 
                 MediaKind.AUDIO -> {
-                    val fileUri = remember(entry) {
-                        entry.path?.let { Uri.fromFile(File(it)) } ?: mediaUri
-                    }
-                    var prepared by remember(entry) { mutableStateOf(false) }
-                    var playing by remember(entry) { mutableStateOf(false) }
-                    var durationMs by remember(entry) { mutableIntStateOf(0) }
-                    var positionMs by remember(entry) { mutableIntStateOf(0) }
-                    var audioErr by remember(entry) { mutableStateOf<String?>(null) }
-                    val exoAudio = remember(fileUri) {
-                        if (fileUri == null) null
-                        else ExoPlayer.Builder(context).build().apply {
-                            setMediaItem(MediaItem.fromUri(fileUri))
-                            prepare()
-                            playWhenReady = true
-                        }
-                    }
+                    var durationMs by remember(entry) { mutableStateOf<Int?>(null) }
+                    var artist by remember(entry) { mutableStateOf<String?>(null) }
 
-                    DisposableEffect(exoAudio) {
-                        val listener = object : Player.Listener {
-                            override fun onPlaybackStateChanged(state: Int) {
-                                if (state == Player.STATE_READY) {
-                                    prepared = true
-                                    val d = exoAudio?.duration ?: 0L
-                                    if (d > 0L) durationMs = d.toInt()
-                                } else if (state == Player.STATE_ENDED) {
-                                    playing = false
-                                }
-                            }
-
-                            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                                playing = isPlaying
-                            }
-
-                            override fun onPlayerError(error: PlaybackException) {
-                                audioErr = "Media3 cannot decode audio (${error.errorCodeName}). Use 'Open with App'."
-                                playing = false
-                            }
-                        }
-                        exoAudio?.addListener(listener)
-                        onDispose {
-                            exoAudio?.removeListener(listener)
-                            exoAudio?.release()
-                        }
-                    }
-
-                    LaunchedEffect(playing, prepared, exoAudio) {
-                        while (playing && prepared && exoAudio != null) {
-                            val d = exoAudio.duration
-                            if (d > 0L) durationMs = d.toInt()
-                            positionMs = exoAudio.currentPosition.coerceAtLeast(0L).toInt()
-                            playing = exoAudio.isPlaying
-                            delay(200L)
-                        }
+                    LaunchedEffect(entry, mediaUri) {
+                        val (dur, art) = loadAudioSummary(context, entry, mediaUri)
+                        durationMs = dur
+                        artist = art
                     }
 
                     BentoCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
-                        if (audioErr != null || exoAudio == null) {
-                            Text(audioErr ?: "Cannot open audio stream. Use 'Open with App'.", color = c.warn, fontSize = 12.sp)
-                        } else {
-                            Row(
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                buildString {
+                                    append("Play with any installed music or audio app")
+                                    if (durationMs != null && durationMs!! > 0) append(" · ${fmtMediaClock(durationMs!!)}")
+                                    if (!artist.isNullOrBlank()) append(" · $artist")
+                                },
+                                color = c.muted,
+                                fontSize = 12.sp
+                            )
+                            Button(
+                                onClick = {
+                                    if (!openWithSystemApp(context, entry, safTreeUri, "Play audio with...")) {
+                                        statusNotice = "No installed audio player app found."
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        if (!prepared) return@Button
-                                        if (exoAudio.isPlaying) {
-                                            exoAudio.pause()
-                                        } else {
-                                            if (exoAudio.playbackState == Player.STATE_ENDED) exoAudio.seekTo(0L)
-                                            exoAudio.play()
-                                        }
-                                    },
-                                    enabled = prepared,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = c.primary,
-                                        contentColor = Color(0xFF06120A)
-                                    ),
-                                    shape = RoundedCornerShape(999.dp)
-                                ) {
-                                    Text(
-                                        when {
-                                            !prepared -> "Loading..."
-                                            playing -> "Pause"
-                                            else -> "▶ Play Audio"
-                                        },
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                if (durationMs > 0) {
-                                    Slider(
-                                        value = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                                        onValueChange = { frac ->
-                                            val ms = (frac * durationMs).toLong()
-                                            exoAudio.seekTo(ms)
-                                            positionMs = ms.toInt()
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = c.primary,
-                                            activeTrackColor = c.primary
-                                        )
-                                    )
-                                    Text(
-                                        "${fmtMediaClock(positionMs)} / ${fmtMediaClock(durationMs)}",
-                                        color = c.muted,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
+                                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = Color(0xFF06120A)),
+                                shape = RoundedCornerShape(999.dp)
+                            ) { Text("▶ Choose App to Play Audio", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
@@ -632,13 +541,13 @@ internal fun MediaPreviewSpotlight(
                 } else {
                     OutlinedButton(
                         onClick = {
-                            if (!openWithSystemApp(context, entry, safTreeUri)) {
+                            if (!openWithSystemApp(context, entry, safTreeUri, "Open with...")) {
                                 statusNotice = "No Android app found to open this file type."
                             }
                         },
                         border = BorderStroke(1.dp, c.primary),
                         shape = RoundedCornerShape(999.dp)
-                    ) { Text("Open with App", color = c.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    ) { Text("Open With...", color = c.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
 
                     if (kind == MediaKind.IMAGE && !entry.isProtected && entry.path != null) {
                         OutlinedButton(
