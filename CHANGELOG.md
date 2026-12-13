@@ -4,6 +4,12 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.14] - 2026-12-13
+
+- Android's header shows the full installed version. More now offers Add home screen shortcut on supported launchers.
+- Windows Settings can add a desktop shortcut with the DiskManagement icon. The main window, tray and locked-file viewer use the existing app icon.
+- Fixed the Windows PowerShell path used to launch the locked-file viewer.
+
 ## [0.4.13] - 2026-12-13
 
 - Windows asks for administrator approval each time you check drive health. The main app stays at its original privilege level, and failed drive counters show their reason.

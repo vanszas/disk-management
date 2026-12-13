@@ -701,11 +701,12 @@ impl UnlockedSession {
         let powershell = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .ok_or_else(|| io::Error::other("Windows directory unavailable"))?
-            .join(r"System32\WindowsPowerShell1.0\powershell.exe");
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         self.viewer = Some(std::process::Command::new(powershell)
             .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", include_str!("locked_viewer.ps1")])
             .env("DISKMANAGEMENT_VIEW_ROOT", &self.folder)
             .env("DISKMANAGEMENT_VIEW_PARENT", std::process::id().to_string())
+            .env("DISKMANAGEMENT_VIEW_ICON", std::env::current_exe()?)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()?);
         Ok(())

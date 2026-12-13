@@ -4,6 +4,19 @@ $root = $env:DISKMANAGEMENT_VIEW_ROOT
 $parent = Get-Process -Id ([int]$env:DISKMANAGEMENT_VIEW_PARENT) -ErrorAction SilentlyContinue
 $window = New-Object Windows.Window
 $window.Title = 'DiskManagement - Locked file viewer'
+if ($env:DISKMANAGEMENT_VIEW_ICON) {
+    Add-Type -AssemblyName System.Drawing
+    try {
+        $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($env:DISKMANAGEMENT_VIEW_ICON)
+        if ($null -ne $icon) {
+            try {
+                $window.Icon = [Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon(
+                    $icon.Handle, [Windows.Int32Rect]::Empty,
+                    [Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
+            } finally { $icon.Dispose() }
+        }
+    } catch {}
+}
 $window.Width = 860
 $window.Height = 620
 $window.WindowStartupLocation = 'CenterScreen'

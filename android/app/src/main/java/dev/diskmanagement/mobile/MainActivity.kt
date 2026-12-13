@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         lightMode: Boolean,
         onToggleTheme: (Boolean) -> Unit
     ) {
+        val installedVersion = remember { "v" + currentAppVersion(this).removePrefix("v") }
         val c = LocalDmColors.current
         val scope = rememberCoroutineScope()
 
@@ -663,13 +664,14 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         Text(
                                             "DiskManagement",
+                                            modifier = Modifier.weight(1f, fill = false),
                                             color = c.fg,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        StatusPill("v0.4.0", c.primarySubtle, c.primary)
+                                        StatusPill(installedVersion, c.primarySubtle, c.primary)
                                     }
                                     Text(
                                         telemetry.deviceModel,

@@ -678,13 +678,14 @@ pub fn run() -> io::Result<()> {
         for px in image.rgba.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
+        let mask = vec![0u8; (image.width as usize).div_ceil(16) * 2 * image.height as usize];
         let icon = CreateIcon(
             instance,
-            64,
-            64,
+            image.width as i32,
+            image.height as i32,
             1,
             32,
-            [0u8; 512].as_ptr(),
+            mask.as_ptr(),
             image.rgba.as_ptr(),
         );
         let mut n = NOTIFYICONDATAW {

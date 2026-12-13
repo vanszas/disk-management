@@ -1333,6 +1333,13 @@ impl DiskApp {
                 self.show_changelog = true;
             }
 
+            if theme::toolbar_btn(ui, "Add desktop shortcut", theme::BtnStyle::Secondary, true).clicked() {
+                self.action_status = Some(match crate::shell_integration::create_desktop_shortcut() {
+                    Ok(path) => format!("Desktop shortcut ready: {}", path.display()),
+                    Err(err) => format!("Could not add desktop shortcut: {err}"),
+                });
+            }
+
             if self.update_downloading {
                 let (done, total) = self.update_progress.unwrap_or((0, 0));
                 let pct = if total > 0 {

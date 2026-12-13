@@ -68,6 +68,13 @@ class StorageSmoke : Instrumentation() {
             val activity = startActivitySync(intent)
             waitForIdleSync()
             check(!activity.isFinishing && !activity.isDestroyed)
+            fun hasVersion(node: AccessibilityNodeInfo?): Boolean {
+                if (node == null) return false
+                if (node.text?.toString() == installed) return true
+                return (0 until node.childCount).any { hasVersion(node.getChild(it)) }
+            }
+            uiAutomation.waitForIdle(300, 5_000)
+            check(hasVersion(uiAutomation.rootInActiveWindow)) { "Header is missing installed version $installed" }
             checkUsageNavigation(activity as ComponentActivity)
             runOnMainSync { activity.finish() }
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", if (navigationOnly) "PASS: Compose navigation and item menu" else "PASS: SAF provider scan, SHA-256, JNI treemap, Trash, ZIP, Compose launch and type navigation") })

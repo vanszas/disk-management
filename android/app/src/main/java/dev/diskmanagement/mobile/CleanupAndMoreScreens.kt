@@ -3,6 +3,10 @@
 package dev.diskmanagement.mobile
 
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
+import android.widget.Toast
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -672,6 +676,23 @@ internal fun MoreScreen(
                             }
                             Spacer(Modifier.height(10.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val manager = context.getSystemService(ShortcutManager::class.java)
+                                        val requested = runCatching {
+                                            manager != null && manager.isRequestPinShortcutSupported &&
+                                                manager.requestPinShortcut(
+                                                    ShortcutInfo.Builder(context, "diskmanagement-home")
+                                                        .setShortLabel("DiskManagement")
+                                                        .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+                                                        .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+                                                        .build(),
+                                                    null
+                                                )
+                                        }.getOrDefault(false)
+                                        if (!requested) Toast.makeText(context, "Home screen shortcuts are unavailable.", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) { Text("Add home screen shortcut") }
                                 OutlinedButton(
                                     onClick = { showChangelog = true },
                                     border = BorderStroke(1.dp, c.border),

@@ -1,4 +1,4 @@
-//! HKCU-only Windows Explorer context menu registration for DiskManagement.
+//! Windows Explorer registration and desktop shortcut support for DiskManagement.
 //!
 //! Writes strictly under `HKEY_CURRENT_USER\Software\Classes` so enabling or
 //! disabling Explorer integration never requires UAC elevation.
@@ -73,6 +73,60 @@ pub fn unregister() -> io::Result<()> {
         }
     }
 
+    Ok(())
+}
+
+pub fn create_desktop_shortcut() -> io::Result<std::path::PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    let desktop = unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) }?;
+    let path = unsafe { desktop.to_hstring() };
+    unsafe { CoTaskMemFree(Some(desktop.0.cast())) };
+    let path = std::path::PathBuf::from(path.to_os_string()).join("DiskManagement.lnk");
+    write_shortcut(&std::env::current_exe()?, &path)?;
+    Ok(path)
+}
+
+fn write_shortcut(exe: &Path, shortcut: &Path) -> io::Result<()> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface, w};
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 { unsafe { CoUninitialize() }; }
+        }
+    }
+    let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+    let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
+    let file: IPersistFile = link.cast()?;
+    let destination = HSTRING::from(shortcut.as_os_str());
+    let target = HSTRING::from(exe.as_os_str());
+    if shortcut.try_exists()? {
+        let mut old = [0u16; 32768];
+        unsafe {
+            file.Load(&destination, STGM_READ)?;
+            link.GetPath(&mut old, std::ptr::null_mut(), 0)?;
+        }
+        let end = old.iter().position(|&c| c == 0).unwrap_or(old.len());
+        if !String::from_utf16_lossy(&old[..end]).eq_ignore_ascii_case(&exe.to_string_lossy()) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "A different DiskManagement shortcut already exists."));
+        }
+    }
+    unsafe {
+        link.SetPath(&target)?;
+        link.SetIconLocation(&target, 0)?;
+        link.SetDescription(w!("Open DiskManagement"))?;
+        if let Some(parent) = exe.parent() {
+            link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()))?;
+        }
+        file.Save(&destination, true)?;
+    }
     Ok(())
 }
 
@@ -199,6 +253,37 @@ fn build_icon_value(exe: &Path) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_shortcut_contains_the_executable_icon() {
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance,
+            CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{HSTRING, Interface};
+
+        let exe = std::env::current_exe().unwrap();
+        let path = std::env::temp_dir().join(format!("dm-shortcut-test-{}.lnk", std::process::id()));
+        super::write_shortcut(&exe, &path).unwrap();
+        super::write_shortcut(&exe, &path).unwrap();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let file: IPersistFile = link.cast().unwrap();
+            file.Load(&HSTRING::from(path.as_os_str()), STGM_READ).unwrap();
+            let mut icon_path = [0u16; 32768];
+            let mut index = -1;
+            link.GetIconLocation(&mut icon_path, &mut index).unwrap();
+            let end = icon_path.iter().position(|&unit| unit == 0).unwrap();
+            assert_eq!(std::path::PathBuf::from(String::from_utf16_lossy(&icon_path[..end])), exe);
+            assert_eq!(index, 0);
+            drop(file);
+            drop(link);
+            CoUninitialize();
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
     use super::*;
 
     #[test]

@@ -23,93 +23,13 @@ pub enum NavIcon {
 }
 
 pub fn app_window_icon() -> IconData {
-    let size = 64usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let mut acc = [0.0f32; 4];
-            for sy in 0..2 {
-                for sx in 0..2 {
-                    let px = (x as f32 + (sx as f32 + 0.5) * 0.5) / size as f32;
-                    let py = (y as f32 + (sy as f32 + 0.5) * 0.5) / size as f32;
-                    let s = sample_icon_pixel(px, py);
-                    for i in 0..4 {
-                        acc[i] += s[i];
-                    }
-                }
-            }
-            let base = (y * size + x) * 4;
-            for i in 0..4 {
-                rgba[base + i] = ((acc[i] * 0.25).clamp(0.0, 1.0) * 255.0).round() as u8;
-            }
-        }
-    }
-    IconData {
-        rgba,
-        width: size as u32,
-        height: size as u32,
-    }
-}
-
-fn sd_round_box(px: f32, py: f32, r: f32) -> f32 {
-    let qx = px.abs() - (0.46 - r);
-    let qy = py.abs() - (0.46 - r);
-    (qx.max(0.0).hypot(qy.max(0.0))) + qx.max(qy).min(0.0) - r
-}
-
-fn in_ellipse(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> bool {
-    let dx = (x - cx) / rx;
-    let dy = (y - cy) / ry;
-    dx * dx + dy * dy <= 1.0
-}
-
-fn sample_icon_pixel(x: f32, y: f32) -> [f32; 4] {
-    let sd = sd_round_box(x - 0.5, y - 0.5, 0.14);
-    if sd > 0.0 {
-        return [0.0, 0.0, 0.0, 0.0];
-    }
-    // Outer dark obsidian tile + subtle emerald border
-    let mut col = if sd > -0.025 {
-        [0.10, 0.45, 0.24, 1.0]
-    } else {
-        [0.055, 0.068, 0.075, 1.0]
-    };
-
-    // Minimalist 3-tier database cylinder
-    let cx = 0.50;
-    let rx = 0.235;
-    let ry = 0.068;
-
-    let top_cy = 0.30;
-    let mid_cy = 0.48;
-    let bot_cy = 0.67;
-
-    let in_cyl_x = (x - cx).abs() <= rx;
-    let tier1 = (in_cyl_x && y >= top_cy && y <= mid_cy - 0.03)
-        || in_ellipse(x, y, cx, top_cy, rx, ry)
-        || in_ellipse(x, y, cx, mid_cy - 0.03, rx, ry);
-    let tier2 = (in_cyl_x && y >= mid_cy + 0.02 && y <= bot_cy - 0.03)
-        || in_ellipse(x, y, cx, bot_cy - 0.03, rx, ry);
-    let tier3 = (in_cyl_x && y >= bot_cy + 0.02 && y <= 0.72)
-        || in_ellipse(x, y, cx, 0.72, rx, ry);
-
-    let gap1 = in_ellipse(x, y, cx, mid_cy - 0.005, rx * 1.03, ry * 0.72);
-    let gap2 = in_ellipse(x, y, cx, bot_cy - 0.005, rx * 1.03, ry * 0.72);
-
-    if in_ellipse(x, y, cx, top_cy, rx, ry) {
-        col = [0.35, 0.94, 0.56, 1.0];
-    } else if (tier1 || tier2 || tier3) && !gap1 && !gap2 {
-        col = [0.12, 0.84, 0.38, 1.0];
-    }
-
-    // Subtle right-side indicator dots on middle/bottom tiers
-    let d1 = (x - 0.65).hypot(y - 0.54) <= 0.020;
-    let d2 = (x - 0.65).hypot(y - 0.71) <= 0.020;
-    if d1 || d2 {
-        col = [0.92, 0.96, 1.0, 1.0];
-    }
-
-    col
+    const ICO: &[u8] = include_bytes!("../../assets/app_icon.ico");
+    let count = u16::from_le_bytes([ICO[4], ICO[5]]) as usize;
+    let entry = &ICO[6 + (count - 1) * 16..6 + count * 16];
+    let length = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
+    let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+    eframe::icon_data::from_png_bytes(&ICO[offset..offset + length])
+        .expect("packaged Windows icon contains a PNG image")
 }
 
 pub fn draw_database_logo(ui: &mut egui::Ui, size: f32) {
@@ -440,8 +360,8 @@ mod tests {
     #[test]
     fn builds_valid_window_icon_rgba() {
         let icon = app_window_icon();
-        assert_eq!((icon.width, icon.height), (64, 64));
-        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
         assert!(icon.rgba.iter().any(|&b| b > 0));
     }
 }
