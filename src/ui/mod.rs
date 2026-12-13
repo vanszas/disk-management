@@ -17,6 +17,7 @@ pub mod theme;
 pub mod tray_popup;
 mod usage_view;
 mod zip_tools;
+pub(crate) use zip_tools::open_password_popup;
 
 use crate::models::{
     BackgroundItem, DriveInfo, DuplicateGroup, FolderSize, NetSnapshot, RamSnapshot, ScanMessage,
@@ -77,7 +78,7 @@ impl Tab {
             Self::Duplicates => "Duplicates",
             Self::Growth => "Growth & Alerts",
             Self::SpaceGoal => "Space Goal",
-            Self::Performance => "GPU, VRAM & CPU",
+            Self::Performance => "Hardware Monitor",
             Self::Ram => "RAM & Focus",
             Self::Apps => "Installed Apps",
             Self::Startup => "Startup Apps",
@@ -718,6 +719,16 @@ impl DiskApp {
         self.folder_scope = Some(folder);
         self.drill_stack.clear();
         self.trigger_scan(ctx);
+    }
+
+    fn resolve_usage_preview(&mut self, path: PathBuf, bytes: u64, folder: bool) -> (PathBuf, u64, bool, bool) {
+        if let Some(vault) = zip_tools::existing_locked_replacement(&path) {
+            let size = std::fs::metadata(&vault).map_or(0, |meta| meta.len());
+            self.usage_view.replace_locked_path(&path, vault.clone(), size);
+            (vault, size, false, true)
+        } else {
+            (path, bytes, folder, false)
+        }
     }
 
     fn scan_target(&self) -> PathBuf {
@@ -1446,7 +1457,7 @@ impl DiskApp {
                                 (Tab::Duplicates, icons::NavIcon::Duplicates, "Duplicates"),
                                 (Tab::Growth, icons::NavIcon::Growth, "Growth & Alerts"),
                                 (Tab::SpaceGoal, icons::NavIcon::SpaceGoal, "Space Goal"),
-                                (Tab::Performance, icons::NavIcon::GpuVram, "GPU, VRAM & CPU"),
+                                (Tab::Performance, icons::NavIcon::GpuVram, "Hardware Monitor"),
                                 (Tab::Ram, icons::NavIcon::Ram, "RAM & Focus"),
                                 (Tab::Apps, icons::NavIcon::Apps, "Installed Apps"),
                                 (Tab::Startup, icons::NavIcon::Startup, "Startup Apps"),
@@ -1535,7 +1546,7 @@ impl DiskApp {
 
                     nav_group(ui, "SYSTEM");
                     for (tab, icon, label) in [
-                        (Tab::Performance, icons::NavIcon::GpuVram, "GPU, VRAM & CPU"),
+                        (Tab::Performance, icons::NavIcon::GpuVram, "Hardware Monitor"),
                         (Tab::Ram, icons::NavIcon::Ram, "RAM & Focus"),
                         (Tab::Apps, icons::NavIcon::Apps, "Installed Apps"),
                         (Tab::Startup, icons::NavIcon::Startup, "Startup Apps"),
@@ -1635,7 +1646,7 @@ impl DiskApp {
         for (tab, name, selected) in [
             (Tab::Overview, "Overview", self.active_tab == Tab::Overview),
             (Tab::Usage, "Storage", self.active_tab.is_storage()),
-            (Tab::Performance, "GPU/VRAM", self.active_tab == Tab::Performance),
+            (Tab::Performance, "Hardware", self.active_tab == Tab::Performance),
             (Tab::Ram, "RAM", self.active_tab == Tab::Ram),
         ] {
             if ui.add(egui::Button::selectable(selected, name)).clicked() {
@@ -1678,6 +1689,12 @@ impl DiskApp {
 
 impl eframe::App for DiskApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if ui.ctx().input(|input| input.viewport().close_requested())
+            && let Some(target) = self.spotlight.as_mut()
+            && !target.zip_tools.can_close_window()
+        {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         if !self.scanning && crate::tray::report_requested() { self.open_monitor_report(); }
         if let Some(dir) = crate::tray::scan_requested() {
             let ctx = ui.ctx().clone();
@@ -2291,8 +2308,18 @@ impl DiskApp {
                                 self.spotlight_status = None;
                                 self.spotlight = Some(target);
                             }
+                            usage_view::UsageAction::Lock(path, folder) => {
+                                let (path, bytes, folder, already_locked) = self.resolve_usage_preview(path, 0, folder);
+                                let mut target = preview::SpotlightTarget::from_path(path, bytes, folder, None);
+                                if !already_locked {
+                                    target.open_lock();
+                                }
+                                self.spotlight_status = None;
+                                self.spotlight = Some(target);
+                            }
                             usage_view::UsageAction::Preview(path, bytes, is_folder) => {
                                 self.spotlight_status = None;
+                                let (path, bytes, is_folder, _) = self.resolve_usage_preview(path, bytes, is_folder);
                                 self.spotlight = Some(preview::SpotlightTarget::from_path(
                                     path,
                                     bytes,
@@ -2484,6 +2511,20 @@ impl DiskApp {
                         ctx.clone(),
                     );
                 }
+                preview::SpotlightAction::Locked { original, vault } => {
+                    let bytes = std::fs::metadata(&vault).map_or(0, |meta| meta.len());
+                    self.usage_view.replace_locked_path(&original, vault.clone(), bytes);
+                    self.active_tab = Tab::Usage;
+                    if let Some(report) = &mut self.report {
+                        report.heavy_files.retain(|file| !file.path.starts_with(&original));
+                        report.top_folders.retain(|folder| folder.path != original);
+                    }
+                    self.spotlight_status = None;
+                    self.action_status = Some(format!("Locked · 100% · {}", vault.display()));
+                    if let Err(error) = std::env::current_exe().and_then(|exe| crate::shell_integration::register_locked_files(&exe)) {
+                        self.action_status = Some(format!("Locked · 100% · Could not enable Explorer opening: {error}"));
+                    }
+                }
                 preview::SpotlightAction::Shredded(path, bytes) => {
                     self.spotlight_status = None;
                     self.usage_view.prune_deleted_path(&path);
@@ -2576,7 +2617,10 @@ mod layout_tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let open = find(&frame(vec![]), "View changelog").unwrap();
+        let settings = frame(vec![]);
+        let badge = format!("v{}", crate::updater::CURRENT_VERSION);
+        assert!(find(&settings, &badge).is_some());
+        let open = find(&settings, "View changelog").unwrap();
         frame(vec![egui::Event::PointerMoved(open), click(open, true)]);
         frame(vec![click(open, false)]);
         let dialog = frame(vec![]);
@@ -2587,7 +2631,7 @@ mod layout_tests {
         frame(vec![egui::Event::PointerMoved(picker), click(picker, true)]);
         frame(vec![click(picker, false)]);
         let popup = frame(vec![]);
-        let older = find(&popup, "0.2.0 - 2026").unwrap_or_else(|| {
+        let older = find(&popup, "0.4.10 - 2026").unwrap_or_else(|| {
             let texts: Vec<_> = popup.shapes.iter().filter_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) => Some(text.galley.text()),
                 _ => None,
@@ -2596,8 +2640,8 @@ mod layout_tests {
         });
         frame(vec![egui::Event::PointerMoved(older), click(older, true)]);
         let selected = frame(vec![click(older, false)]);
-        assert!(find(&selected, "In-App GitHub Updater").is_some());
-        assert!(find(&selected, "tray monitor retries").is_none());
+        assert!(find(&selected, "Locked items open in a private Windows viewer").is_some());
+        assert!(find(&selected, "standalone password prompt").is_none());
     }
 
     #[test]

@@ -4,6 +4,55 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.12] - 2026-12-13
+
+- Windows Hardware Monitor checks physical drive status, temperature, wear, power-on time, and uncorrected errors when the driver reports them. The Health tab also shows live CPU, RAM, GPU load, and supported GPU temperatures, plus the latest available Windows memory diagnostic and recent display driver recovery event.
+- Android Overview shows storage headroom, RAM pressure, battery status and temperature, and Android thermal status in one Hardware Monitor panel.
+
+## [0.4.11] - 2026-12-13
+
+- Opening a locked item from File Explorer shows a standalone password prompt. The prompt closes after the private viewing session ends and its temporary copy is removed.
+
+## [0.4.10] - 2026-12-13
+
+- Locked items open in a private Windows viewer. Closing it removes the temporary readable copy and requires the password again.
+- Browse locked folders and preview supported images and media without exporting a permanent copy.
+
+## [0.4.9] - 2026-12-13
+
+### Windows
+- Opening a locked file prompts for its password immediately in Disk Usage or Windows Explorer.
+
+## [0.4.8] - 2026-12-13
+
+### Windows
+- Lock preserves NTFS file streams, including download metadata, in the encrypted vault and restores them on Unlock.
+
+## [0.4.7] - 2026-12-13
+
+### Windows
+- Successful Lock immediately replaces the original row with a labeled locked item and closes the original preview.
+
+## [0.4.6] - 2026-12-13
+
+### Windows
+- Lock shows progress through preparation, encryption, verification, and replacement. 100% appears after success.
+
+## [0.4.5] - 2026-12-13
+
+### Windows
+- Lock a file or folder with a password from its preview. Locked items conceal names and file contents until unlocked. Unlocking exports a readable copy.
+
+## [0.4.4] - 2026-12-12
+
+### Android
+- Settings reads the version from the installed APK and shows it separately from the latest public release.
+
+## [0.4.3] - 2026-12-12
+
+### Android
+- File types uses compact Overview rows and a full-screen browser with separate extension and file search.
+
 ## [0.4.2] - 2026-12-12
 
 ### Android

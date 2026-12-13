@@ -1,4 +1,5 @@
 use crate::models::format_bytes;
+use crate::scanner::hardware_health::{HealthReport, read_health};
 use crate::scanner::ollama::{self, OllamaLoadedModel};
 use crate::scanner::performance::{Adapter, Sample, Sampler};
 use crate::scanner::ram::{classify_process_safety, terminate_process_safe};
@@ -17,6 +18,7 @@ const HEAVY_VRAM_THRESHOLD: u64 = 200 * 1024 * 1024; // 200 MB
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Resource {
+    Health,
     Cpu,
     Gpu,
     Memory,
@@ -62,6 +64,8 @@ pub struct PerformanceView {
     ollama_unload_rx: Option<Receiver<Result<String, String>>>,
     ollama_busy: bool,
     init_started: Instant,
+    health_request: Option<Receiver<Result<HealthReport, String>>>,
+    disk_health: Option<Result<HealthReport, String>>,
 }
 
 impl Default for PerformanceView {
@@ -85,7 +89,7 @@ impl Default for PerformanceView {
             pending: false,
             sample: Sample::default(),
             history: VecDeque::new(),
-            resource: Resource::Gpu,
+            resource: Resource::Health,
             adapter: None,
             paused: false,
             process_filter: String::new(),
@@ -104,6 +108,8 @@ impl Default for PerformanceView {
             ollama_unload_rx: None,
             ollama_busy: false,
             init_started: Instant::now(),
+            health_request: None,
+            disk_health: None,
         }
     }
 }
@@ -124,6 +130,7 @@ impl PerformanceView {
         const GIB: u64 = 1024 * 1024 * 1024;
         const MIB: u64 = 1024 * 1024;
         self.paused = true;
+        self.resource = Resource::Gpu;
         self.sample = Sample {
             cpu_name: "AMD Ryzen 7 8700F 8-Core Processor".into(),
             physical_cores: Some(8),
@@ -353,22 +360,118 @@ impl PerformanceView {
         nav
     }
 
+    fn refresh_health(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        self.health_request = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_health().map_err(|err| err.to_string()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn render_health(&mut self, ui: &mut egui::Ui) {
+        if let Some(request) = &self.health_request {
+            match request.try_recv() {
+                Ok(result) => {
+                    self.disk_health = Some(result);
+                    self.health_request = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.disk_health = Some(Err("Drive health check stopped.".into()));
+                    self.health_request = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Storage health");
+            if ui.add_enabled(self.health_request.is_none(), egui::Button::new("Check drives")).clicked() {
+                self.refresh_health(ui.ctx());
+            }
+            if self.health_request.is_some() {
+                ui.spinner();
+                ui.label("Reading Windows drive counters...");
+            }
+        });
+        if let Some(result) = &self.disk_health {
+            match result {
+                Ok(report) if report.disks.is_empty() => { ui.label("Windows reported no physical drives."); }
+                Ok(report) => for disk in &report.disks {
+                    card_frame().show(ui, |ui| {
+                        ui.strong(if disk.name.is_empty() { "Physical drive" } else { &disk.name });
+                        let (label, color) = match disk.status.as_str() {
+                            "Healthy" => ("Healthy", status_safe()),
+                            "Warning" => ("Warning", status_warn()),
+                            "Unhealthy" => ("Unhealthy", status_crit()),
+                            _ => ("Health unavailable", text_muted()),
+                        };
+                        ui.colored_label(color, format!("{} · {label}", disk.media));
+                        ui.horizontal_wrapped(|ui| {
+                            metric(ui, "Temperature", &counter(disk.temperature, " °C"));
+                            metric(ui, "Wear used", &counter(disk.wear, "%"));
+                            metric(ui, "Power-on time", &counter(disk.hours, " h"));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            metric(ui, "Uncorrected reads", &counter(disk.read_errors, ""));
+                            metric(ui, "Uncorrected writes", &counter(disk.write_errors, ""));
+                        });
+                    });
+                    ui.add_space(6.0);
+                },
+                Err(error) => { ui.colored_label(status_warn(), error); }
+            }
+        }
+        ui.weak("Drive counters depend on the Windows driver. Missing counters show as unavailable.");
+        ui.add_space(8.0);
+        ui.strong("Live operating conditions");
+        card_frame().show(ui, |ui| {
+            let ram = self.sample.ram_used.zip(self.sample.ram_total)
+                .filter(|(_, total)| *total > 0)
+                .map(|(used, total)| format!("{} / {}", format_bytes(used), format_bytes(total)))
+                .unwrap_or_else(|| "Unavailable".into());
+            metric(ui, "RAM in use", &ram);
+            if let Some(Ok(report)) = &self.disk_health {
+                metric(ui, "Last Windows memory diagnostic", &report.memory_diagnostic);
+                metric(ui, "Display driver recovery", &report.display_recovery);
+            }
+            metric(ui, "CPU usage", &pct(self.sample.cpu));
+            for gpu in &self.sample.adapters {
+                ui.separator();
+                ui.strong(&gpu.name);
+                metric(ui, "GPU usage", &pct(gpu.load));
+                metric(ui, "GPU temperature", &gpu.temperature_c
+                    .map_or_else(|| "Unavailable".into(), |temp| format!("{temp} °C")));
+                if let Some((used, total)) = gpu.dedicated.zip(gpu.dedicated_capacity) {
+                    metric(ui, "Dedicated VRAM", &format!("{} / {}", format_bytes(used), format_bytes(total)));
+                }
+            }
+            if self.sample.adapters.is_empty() {
+                ui.weak("GPU telemetry unavailable");
+            }
+        });
+    }
+
     pub fn render(&mut self, ui: &mut egui::Ui) -> bool {
         let mut memory_tools = false;
         let ctx = ui.ctx().clone();
         section_header(
             ui,
-            "Performance & VRAM",
-            Some("Live CPU, GPU, Dedicated VRAM, and Ollama model telemetry"),
+            "Hardware Monitor",
+            None,
         );
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             for (tab, label) in [
+                (Resource::Health, "Health"),
                 (Resource::Gpu, "GPU & VRAM"),
                 (Resource::Cpu, "CPU"),
                 (Resource::Memory, "RAM"),
             ] {
                 ui.selectable_value(&mut self.resource, tab, label);
+            }
+            if self.resource == Resource::Health {
+                return;
             }
             if ui
                 .button(if self.paused { "Resume" } else { "Pause" })
@@ -389,6 +492,12 @@ impl PerformanceView {
                 });
             }
         });
+        if self.resource == Resource::Health {
+            egui::ScrollArea::vertical()
+                .id_salt("hardware_health")
+                .show(ui, |ui| self.render_health(ui));
+            return false;
+        }
         if let Some(status) = &self.export_status {
             ui.label(status);
         }
@@ -425,6 +534,7 @@ impl PerformanceView {
         egui::ScrollArea::vertical()
             .id_salt("performance_content")
             .show(ui, |ui| match self.resource {
+                Resource::Health => {},
                 Resource::Cpu => {
                     ui.strong(&self.sample.cpu_name);
                     ui.label(format!(
@@ -483,7 +593,7 @@ impl PerformanceView {
                             ui,
                             "Temperature",
                             &gpu.temperature_c
-                                .map_or_else(|| "Unavailable".into(), |c| format!("{c} °C")),
+                                .map_or_else(|| "Unavailable".into(), |c| format!("{c} Â°C")),
                         );
                         chart(ui, &self.history, now, |point| {
                             point.adapters.get(&id).and_then(|metrics| metrics.0)
@@ -1012,6 +1122,10 @@ impl PerformanceView {
             ));
         }
     }
+}
+
+fn counter(value: Option<u64>, unit: &str) -> String {
+    value.map_or_else(|| "Unavailable".into(), |value| format!("{value}{unit}"))
 }
 
 fn metric(ui: &mut egui::Ui, name: &str, value: &str) {

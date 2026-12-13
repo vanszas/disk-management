@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.os.StatFs
 import android.provider.Settings
 import kotlinx.coroutines.currentCoroutineContext
@@ -48,7 +49,12 @@ internal data class DeviceTelemetry(
     val cpuCores: Int,
     val androidVersion: String,
     val deviceModel: String,
-    val rootPath: String
+    val rootPath: String,
+    val lowMemory: Boolean? = null,
+    val batteryHealth: Int? = null,
+    val batteryReadingAvailable: Boolean = false,
+    val batteryTemperatureAvailable: Boolean = false,
+    val deviceThermalStatus: Int? = null
 )
 
 internal data class ScanProgress(
@@ -164,7 +170,14 @@ internal fun readDeviceTelemetry(
         cpuCores = Runtime.getRuntime().availableProcessors(),
         androidVersion = Build.VERSION.RELEASE ?: "?",
         deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
-        rootPath = root.absolutePath
+        rootPath = root.absolutePath,
+        lowMemory = am?.let { memInfo.lowMemory },
+        batteryHealth = battery?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN),
+        batteryReadingAvailable = level >= 0,
+        batteryTemperatureAvailable = battery?.hasExtra(BatteryManager.EXTRA_TEMPERATURE) == true,
+        deviceThermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.getSystemService(PowerManager::class.java)?.currentThermalStatus
+        } else null
     )
 }
 

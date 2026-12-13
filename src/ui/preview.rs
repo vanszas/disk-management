@@ -86,7 +86,7 @@ pub struct SpotlightTarget {
     pub confirm_recycle: bool,
     pub confirm_shred: bool,
     pub shrink_busy: bool,
-    zip_tools: super::zip_tools::ZipTools,
+    pub(super) zip_tools: super::zip_tools::ZipTools,
     shrink_result: Arc<Mutex<Option<Result<crate::scanner::advanced::ShrinkResult, String>>>>,
     thumb_pending: Arc<Mutex<Option<Option<egui::ColorImage>>>>,
     thumb_loaded: bool,
@@ -94,6 +94,10 @@ pub struct SpotlightTarget {
 }
 
 impl SpotlightTarget {
+    pub(super) fn open_lock(&mut self) {
+        self.zip_tools.open_lock();
+    }
+
     pub(super) fn open_archive(&mut self, ctx: &egui::Context) {
         self.zip_tools.open(ctx, &self.path, self.is_folder);
     }
@@ -304,6 +308,7 @@ pub enum SpotlightAction {
     ScanFolder(PathBuf),
     Recycle(PathBuf, bool),
     Shredded(PathBuf, u64),
+    Locked { original: PathBuf, vault: PathBuf },
 }
 
 pub fn render_spotlight_overlay(
@@ -312,7 +317,22 @@ pub fn render_spotlight_overlay(
     busy: bool,
     status: &mut Option<String>,
 ) -> SpotlightAction {
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !target.is_folder && super::zip_tools::is_vault(&target.path) {
+        let dialog = egui::Modal::new(egui::Id::unique("vault_password")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 48.0).clamp(180.0, 420.0));
+            ui.heading("Enter password");
+            ui.label(&target.name);
+            target.zip_tools.render(ui, &target.path, !busy && target.protected_reason.is_none());
+            ui.add_enabled(!target.zip_tools.operation_busy(), egui::Button::new("Close")).clicked()
+        });
+        return if !target.zip_tools.operation_busy() && (dialog.inner || dialog.should_close()) {
+            SpotlightAction::Close
+        } else {
+            SpotlightAction::None
+        };
+    }
+    let locking = target.zip_tools.lock_busy();
+    if !locking && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         return SpotlightAction::Close;
     }
 
@@ -372,7 +392,7 @@ pub fn render_spotlight_overlay(
             };
             ui.painter().rect_filled(rect, CornerRadius::ZERO, veil);
             ui.painter().rect_filled(rect.shrink(12.0), CornerRadius::same(18), soft_mist);
-            if resp.clicked() {
+            if !locking && resp.clicked() {
                 action = SpotlightAction::Close;
             }
         });
@@ -395,6 +415,16 @@ pub fn render_spotlight_overlay(
                 .inner_margin(Margin::same(18))
                 .show(ui, |ui| {
                     ui.set_width(card_w);
+                    if locking {
+                        ui.heading("Locking item");
+                        target.zip_tools.render(ui, &target.path, false);
+                        if let Some(vault) = target.zip_tools.take_locked_item() {
+                            action = SpotlightAction::Locked { original: target.path.clone(), vault };
+                        } else if !target.zip_tools.lock_busy() {
+                            ctx.request_repaint();
+                        }
+                        return;
+                    }
                     ui.spacing_mut().item_spacing.y = 9.0;
 
                     ui.horizontal(|ui| {

@@ -14,6 +14,7 @@ pub struct TreemapRect {
 pub enum TreemapAction {
     Select(PathBuf, bool),
     Archive(PathBuf, bool),
+    Lock(PathBuf, bool),
     None,
     Drill(PathBuf),
     Scan(PathBuf),
@@ -391,6 +392,15 @@ pub fn render(
                     let zip = !*is_folder && crate::ui::zip_tools::is_zip(path);
                     if ui.add_enabled(zip || safe, egui::Button::new(if zip { "Extract ZIP…" } else { "Create ZIP…" })).clicked() {
                         out.action = TreemapAction::Archive(path.clone(), *is_folder);
+                        ui.close();
+                    }
+                    if !*is_folder && crate::ui::zip_tools::is_vault(path) {
+                        if ui.add_enabled(safe, egui::Button::new("Unlock with password…")).clicked() {
+                            out.action = TreemapAction::Archive(path.clone(), false);
+                            ui.close();
+                        }
+                    } else if ui.add_enabled(safe, egui::Button::new("Lock with password…")).clicked() {
+                        out.action = TreemapAction::Lock(path.clone(), *is_folder);
                         ui.close();
                     }
                     ui.separator();

@@ -12,8 +12,8 @@ android {
         applicationId = "dev.diskmanagement.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.2"
+        versionCode = 9
+        versionName = "0.4.12"
         providers.gradleProperty("diskManagementAbi").orNull?.let { ndk.abiFilters.add(it) }
         testInstrumentationRunner = "dev.diskmanagement.mobile.StorageSmoke"
     }

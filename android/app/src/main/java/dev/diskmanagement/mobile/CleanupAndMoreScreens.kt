@@ -270,6 +270,7 @@ internal fun MoreScreen(
 ) {
     val c = LocalDmColors.current
     val context = LocalContext.current
+    val installedVersion = remember(context) { "v" + currentAppVersion(context).removePrefix("v") }
     val scope = rememberCoroutineScope()
     var showChangelog by remember { mutableStateOf(false) }
 
@@ -649,7 +650,7 @@ internal fun MoreScreen(
                                 DmLogo(36.dp)
                                 Column {
                                     Text("DiskManagement Android", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Text("v0.4.2 · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
+                                    Text("$installedVersion · by vanszas · MIT Open Source", color = c.muted, fontSize = 12.sp)
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
@@ -747,7 +748,7 @@ internal fun MoreScreen(
     }
 
     if (showChangelog) {
-        var ver by remember { mutableStateOf("v0.4.2") }
+        var ver by remember(installedVersion) { mutableStateOf(installedVersion) }
         AlertDialog(
             onDismissRequest = { showChangelog = false },
             containerColor = c.surface,
@@ -756,12 +757,15 @@ internal fun MoreScreen(
             title = { Text("Release Changelog") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("v0.4.2", "v0.4.1", "v0.4.0", "v0.3.2", "v0.3.1").forEach { v ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (listOf(installedVersion, "v0.4.12", "v0.4.4", "v0.4.3", "v0.4.2", "v0.4.1", "v0.4.0", "v0.3.2", "v0.3.1").distinct()).forEach { v ->
                             PillChip(v, selected = ver == v, onClick = { ver = v })
                         }
                     }
                     when (ver) {
+                        "v0.4.12" -> Text("Overview now shows storage headroom, RAM pressure, battery status and device thermal status.", fontSize = 12.sp)
+                        "v0.4.4" -> Text("Settings and update status show the installed APK version.", fontSize = 12.sp)
+                        "v0.4.3" -> Text("Browse file types and matching files on a full screen with a persistent search and Back action.", fontSize = 12.sp)
                         "v0.4.2" -> Text("Long-press a file or folder in Disk Usage to select it. Tap other items to add them.", fontSize = 12.sp)
                         "v0.4.1", "v0.4.0" -> Text(
                             "• CorpseFinder: detect orphaned Android/media leftovers from uninstalled apps\n• Back to folder restores the original List or Treemap in the current storage scope\n• Types opens all matching files in the current folder and its subfolders\n• Preview and restore items from App Trash and accessible Android System Trash\n• Filter file types from Overview and open matching files\n• Create and extract ZIP files with optional AES-256 passwords\n• Select multiple items in Disk Usage and confirm batch deletion\n• Broken media header & 0-byte cleanup detector\n• Secure File Shredder & Wi-Fi LAN Offload (Phone -> PC with SHA-256 check)",
@@ -771,10 +775,11 @@ internal fun MoreScreen(
                             "• Media3 ExoPlayer in Spotlight (MKV/HEVC/MP4/OPUS/FLAC)\n• Native Rust JNI SHA-256 fast duplicate hashing\n• Daily Background Storage Watchdog (WorkManager) & notifications\n• Android 11+ safe 30-day MediaStore Trash option\n• Signed R8 release APK & direct in-app updater (web redirect fallback)",
                             fontSize = 12.sp
                         )
-                        else -> Text(
+                        "v0.3.1" -> Text(
                             "• Full Android storage scan (All Files Access) + real-time %, files/s & ETA\n• Instant in-memory pruning after delete\n• Windows-matching adaptive launcher icon, Growth & Home Widget",
                             fontSize = 12.sp
                         )
+                        else -> Text("Release notes are unavailable for $ver.", fontSize = 12.sp)
                     }
                 }
             },

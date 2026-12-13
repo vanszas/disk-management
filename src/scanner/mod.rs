@@ -1,3 +1,4 @@
+pub(crate) mod hardware_health;
 pub mod advanced;
 pub mod apps;
 pub mod drives;

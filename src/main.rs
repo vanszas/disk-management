@@ -105,6 +105,20 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if args.get(1).is_some_and(|argument| argument == "--register-locked-files") {
+        if let Err(error) = std::env::current_exe().and_then(|exe| shell_integration::register_locked_files(&exe)) {
+            eprintln!("Could not register locked files: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let vault = args.windows(2).find(|w| w[0] == "--unlock")
+        .map(|w| PathBuf::from(&w[1]))
+        .or_else(|| args.get(1).map(PathBuf::from).filter(|path|
+            path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dmlock"))));
+    if let Some(vault) = vault {
+        return ui::open_password_popup(vault);
+    }
     let scan_dir = args
         .windows(2)
         .find(|w| w[0] == "--scan")

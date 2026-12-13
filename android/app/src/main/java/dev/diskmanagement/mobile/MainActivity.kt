@@ -557,7 +557,7 @@ class MainActivity : ComponentActivity() {
                         info.isNewer ->
                             "New ${info.tag} available (no APK attached yet; tap to view GitHub ↗)."
                         else ->
-                            "Up to date (${info.tag} vs v$currentVer)."
+                            "Installed v$currentVer · Latest public release ${info.tag}."
                     }
                 }.onFailure { err ->
                     if (!silent) {
@@ -743,6 +743,7 @@ class MainActivity : ComponentActivity() {
             Box(modifier = Modifier.fillMaxSize().padding(innerPadding).background(c.bg)) {
                 when (tab) {
                     NavTab.OVERVIEW -> OverviewScreen(
+                        onRefreshHardware = { telemetry = readDeviceTelemetry(this@MainActivity, activeRootDir()) },
                         telemetry = telemetry,
                         volumes = volumes,
                         selectedVolumeId = selectedVolumeId,
@@ -779,6 +780,7 @@ class MainActivity : ComponentActivity() {
                             tab = NavTab.MORE
                         },
                         onDrillFolder = ::navigateToFolder,
+                        reviewOpen = review != null,
                         releaseInfo = releaseInfo,
                         updateDownloading = updateDownloading,
                         updateDownloaded = updateDownloaded,

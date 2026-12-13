@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -26,7 +28,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
-import java.util.Locale
 import kotlin.math.roundToInt
 
 internal enum class GrowthRange(val label: String, val days: Int) {
@@ -58,6 +59,8 @@ internal fun OverviewScreen(
     onOpenCleanup: () -> Unit,
     onOpenGrowth: () -> Unit,
     onDrillFolder: (Int) -> Unit,
+    onRefreshHardware: () -> Unit,
+    reviewOpen: Boolean,
     releaseInfo: AndroidReleaseInfo? = null,
     updateDownloading: Boolean = false,
     updateDownloaded: Long = 0L,
@@ -74,18 +77,6 @@ internal fun OverviewScreen(
     val usedPct = if (telemetry.totalBytes > 0) {
         (telemetry.usedBytes.toFloat() / telemetry.totalBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val ramPct = (telemetry.ramUsedBytes.toFloat() / telemetry.ramTotalBytes.toFloat()).coerceIn(0f, 1f)
-    val thermalColor = when {
-        telemetry.tempCelsius >= 44f -> c.destructive
-        telemetry.tempCelsius >= 38f -> c.warn
-        else -> c.primary
-    }
-    val ramColor = when {
-        ramPct >= 0.85f -> c.destructive
-        ramPct >= 0.70f -> c.warn
-        else -> c.primary
-    }
-
     var growthRange by remember { mutableStateOf(GrowthRange.MONTH) }
     val growthPoints = remember(snapshots, growthRange, telemetry.usedBytes) {
         val slice = snapshots.inGrowthRange(growthRange.days)
@@ -93,6 +84,19 @@ internal fun OverviewScreen(
     }
     val growthDelta = remember(growthPoints) {
         if (growthPoints.size >= 2) growthPoints.last().second - growthPoints.first().second else 0L
+    }
+
+    val typeSummary = rememberFileTypes(scan)
+    var typeQuery by rememberSaveable { mutableStateOf("") }
+    var browseTypes by remember(scan) { mutableStateOf(false) }
+    var selectedType by remember(scan) { mutableStateOf<FileTypeSummary?>(null) }
+    val overviewScroll = rememberLazyListState()
+    if (browseTypes && scan != null) {
+        FileTypeBrowser(scan, typeSummary.orEmpty(), typeQuery, { typeQuery = it },
+            selectedType, { selectedType = it },
+            back = { if (selectedType != null) selectedType = null else browseTypes = false },
+            reviewOpen = reviewOpen)
+        return
     }
 
     val topFolders = remember(scan) {
@@ -107,9 +111,9 @@ internal fun OverviewScreen(
     val reclaimableSafeBytes = cleanupCategories.filter { it.risk == CleanupRisk.SAFE }.sumOf { it.totalBytes }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val compact = maxWidth < 390.dp
 
         LazyColumn(
+            state = overviewScroll,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -420,81 +424,12 @@ internal fun OverviewScreen(
             }
 
             item {
-                OverviewFileTypes(scan)
+                OverviewFileTypes(scan != null, typeSummary, typeQuery, { typeQuery = it },
+                    onBrowse = { browseTypes = true },
+                    onType = { selectedType = it; browseTypes = true })
             }
 
-            // Responsive Telemetry Cards (2 columns >= 390dp, stacked vertically < 390dp)
-            item {
-                val ramCard: @Composable (Modifier) -> Unit = { mod ->
-                    BentoCard(modifier = mod) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("RAM Memory", color = c.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.height(4.dp))
-                                Text(fmtGb(telemetry.ramUsedBytes), color = c.fg, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                Text("of ${fmtGb(telemetry.ramTotalBytes)}", color = c.dim, fontSize = 11.sp)
-                                Text("${fmtGb(telemetry.ramAvailBytes)} available", color = c.primary, fontSize = 11.sp)
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            DonutGauge(
-                                fraction = ramPct,
-                                centerText = "${(ramPct * 100f).roundToInt()}%",
-                                color = ramColor,
-                                size = 56.dp,
-                                strokeWidth = 6.dp
-                            )
-                        }
-                    }
-                }
-                val thermalCard: @Composable (Modifier) -> Unit = { mod ->
-                    BentoCard(modifier = mod) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Device & Thermal", color = c.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "${String.format(Locale.US, "%.1f", telemetry.tempCelsius)}°C",
-                                    color = c.fg,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text("${telemetry.cpuCores} CPU cores", color = c.dim, fontSize = 11.sp)
-                                Text("Android ${telemetry.androidVersion}", color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            DonutGauge(
-                                fraction = telemetry.batteryPercent / 100f,
-                                centerText = "${telemetry.batteryPercent}%",
-                                color = thermalColor,
-                                size = 56.dp,
-                                strokeWidth = 6.dp
-                            )
-                        }
-                    }
-                }
-                if (compact) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ramCard(Modifier.fillMaxWidth())
-                        thermalCard(Modifier.fillMaxWidth())
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ramCard(Modifier.weight(1f))
-                        thermalCard(Modifier.weight(1f))
-                    }
-                }
-            }
+            item { HardwareHealthCard(telemetry, onRefreshHardware) }
 
             // Usage Growth Card
             item {

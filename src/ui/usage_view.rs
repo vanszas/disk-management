@@ -17,6 +17,7 @@ type ResultData = Result<Option<(Arc<Dataset>, Usage, TypeStats, TypeStats)>, St
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsageAction {
     Archive(PathBuf, bool),
+    Lock(PathBuf, bool),
     None,
     RescanCurrent,
     ScanFolder(PathBuf),
@@ -28,6 +29,7 @@ pub enum UsageAction {
 enum RowAction {
     Select,
     Archive,
+    Lock,
     None,
     Drill,
     Recycle,
@@ -191,6 +193,19 @@ impl UsageView {
 
     pub fn is_busy(&self) -> bool {
         self.pending.is_some() || self.recycle_pending.is_some() || self.batch_recycle.is_some()
+    }
+
+    pub fn replace_locked_path(&mut self, original: &Path, vault: PathBuf, bytes: u64) {
+        self.prune_deleted_path(original);
+        if let Some(data) = &mut self.data {
+            Arc::make_mut(data).2.files.insert(vault, bytes);
+        }
+        self.selection.retain(|path, _| !path.starts_with(original));
+        self.mode = ViewMode::List;
+        self.unfilter(ViewMode::List);
+        self.hovered_row = None;
+        self.focused_row = None;
+        self.page = 0;
     }
 
     pub fn prune_deleted_path(&mut self, removed_path: &Path) {
@@ -984,6 +999,7 @@ impl UsageView {
                                 let row_id = ui.make_persistent_id(("usage_focus_row", path));
                                 let mut checked = self.selection.contains_key(path);
                                 let protection = crate::safety::classify_path_safety(path).protected_reason();
+                                let locked = !*folder && super::zip_tools::is_vault(path);
                                 let available = enabled && protection.is_none();
                                 let (row_resp, row_hovered) = super::theme::animated_focus_row(
                                     ui,
@@ -1005,6 +1021,8 @@ impl UsageView {
                                                         ui.set_max_width(name_w);
                                                         if let Some(reason) = protection {
                                                             ui.colored_label(super::theme::status_warn(), "Protected").on_hover_text(reason);
+                                                        } else if locked {
+                                                            ui.colored_label(super::theme::accent(), "Locked");
                                                         }
 
                                                         if focus_on && t > 0.01 {
@@ -1082,6 +1100,7 @@ impl UsageView {
                                                                 }
                                                             }
                                                             RowAction::Archive => action = UsageAction::Archive(path.clone(), *folder),
+                                                            RowAction::Lock => action = UsageAction::Lock(path.clone(), *folder),
                                                             RowAction::None => {}
                                                         }
                                                     },
@@ -1099,6 +1118,8 @@ impl UsageView {
 
                                                         if let Some(reason) = protection {
                                                             ui.colored_label(super::theme::status_warn(), "Protected").on_hover_text(reason);
+                                                        } else if locked {
+                                                            ui.colored_label(super::theme::accent(), "Locked");
                                                         }
                                                 if *folder {
                                                     if clickable_folder(ui, &relative, path, active_focus) {
@@ -1124,6 +1145,7 @@ impl UsageView {
                                                                 }
                                                             }
                                                             RowAction::Archive => action = UsageAction::Archive(path.clone(), *folder),
+                                                            RowAction::Lock => action = UsageAction::Lock(path.clone(), *folder),
                                                         RowAction::None => {}
                                                     }
                                                 });
@@ -1150,6 +1172,7 @@ impl UsageView {
                                                                 }
                                                             }
                                                             RowAction::Archive => action = UsageAction::Archive(path.clone(), *folder),
+                                                            RowAction::Lock => action = UsageAction::Lock(path.clone(), *folder),
                                         _ => {}
                                     }
                                 }
@@ -1200,6 +1223,7 @@ impl UsageView {
                         }
                     }
                     treemap::TreemapAction::Archive(path, folder) => action = UsageAction::Archive(path, folder),
+                    treemap::TreemapAction::Lock(path, folder) => action = UsageAction::Lock(path, folder),
                     treemap::TreemapAction::None => {}
                 }
                 if usage.matches > TREEMAP_LIMIT {
@@ -1594,6 +1618,27 @@ fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_folder_replaces_old_rows_and_clears_extension_filter() {
+        let root = std::env::temp_dir();
+        let original = root.join("album");
+        let photo = original.join("secret.jpg");
+        let vault = root.join("album.dmlock");
+        let mut view = UsageView::default();
+        view.load_demo_data(root.clone(), root.clone(), vec![], vec![(photo.clone(), 100, false)], vec![], 100, 1);
+        let capture = growth::Capture {
+            files: [(photo.clone(), 100)].into(),
+            ..Default::default()
+        };
+        view.data = Some(Arc::new((true, chrono::Local::now().date_naive(), capture)));
+        view.kind = Some("jpg".into());
+        view.selection.insert(photo, false);
+        view.replace_locked_path(&original, vault.clone(), 150);
+        assert!(view.kind.is_none() && view.selection.is_empty() && view.dirty);
+        let capture = &view.data.as_ref().unwrap().2;
+        assert_eq!(summarize(capture, &root, "", None).rows, vec![(vault, 150, false)]);
+    }
 
     #[test]
     fn leaving_a_type_preserves_folder_and_previous_view() {
@@ -2013,6 +2058,15 @@ fn usage_row_menu(ui: &mut egui::Ui, path: &Path, folder: bool, enabled: bool) -
         ui.close();
         return RowAction::Archive;
     }
+    if !folder && super::zip_tools::is_vault(path) {
+        if ui.add_enabled(safe, egui::Button::new("Unlock with password…")).clicked() {
+            ui.close();
+            return RowAction::Archive;
+        }
+    } else if ui.add_enabled(safe, egui::Button::new("Lock with password…")).clicked() {
+        ui.close();
+        return RowAction::Lock;
+    }
     ui.separator();
     if ui.button(if folder { "Focus / Inspect…" } else { "Preview / Play…" }).clicked() {
         ui.close();
@@ -2077,7 +2131,11 @@ fn file_actions(
             }
         } else {
             if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true).clicked() {
-                open_in_explorer(path);
+                if super::zip_tools::is_vault(path) {
+                    act = RowAction::Archive;
+                } else {
+                    open_in_explorer(path);
+                }
             }
             let preview_lbl = if matches!(
                 super::preview::classify_media_kind(path, false),
@@ -2131,7 +2189,11 @@ fn file_actions(
             if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true)
                 .clicked()
             {
-                open_in_explorer(path);
+                if super::zip_tools::is_vault(path) {
+                    act = RowAction::Archive;
+                } else {
+                    open_in_explorer(path);
+                }
             }
         }
         draw_menu(ui, &mut act);

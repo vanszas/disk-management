@@ -76,6 +76,43 @@ pub fn unregister() -> io::Result<()> {
     Ok(())
 }
 
+pub fn register_locked_files(exe: &Path) -> io::Result<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (extension, _) = hkcu.create_subkey(r"Software\Classes\.dmlock")?;
+    let previous = match extension.get_value::<String, _>("") {
+        Ok(value) => value,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if !previous.is_empty() && previous != "DiskManagement.LockedItem" {
+        return Err(io::Error::other(
+            "Choose DiskManagement as the default app for .dmlock in Windows Settings.",
+        ));
+    }
+    let (handler, _) = hkcu.create_subkey(r"Software\Classes\DiskManagement.LockedItem")?;
+    handler.set_value("", &"DiskManagement locked item")?;
+    let (command, _) = handler.create_subkey(r"shell\open\command")?;
+    command.set_value("", &build_unlock_command(exe)?)?;
+    extension.set_value("", &"DiskManagement.LockedItem")?;
+    unsafe {
+        use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+    Ok(())
+}
+
+fn build_unlock_command(exe: &Path) -> io::Result<String> {
+    Ok(format!(
+        r#"{} --unlock "%1""#,
+        quote_windows_arg(&normalize_exe_path(exe)?)
+    ))
+}
+
 fn is_registered_command_value(cmd: &str) -> bool {
     let trimmed = cmd.trim();
     !trimmed.is_empty() && trimmed.contains("--scan")

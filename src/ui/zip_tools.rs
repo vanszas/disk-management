@@ -1,10 +1,26 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+    mpsc::{self, Receiver},
+};
 
 pub(super) fn is_zip(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
+pub(super) fn existing_locked_replacement(source: &Path) -> Option<PathBuf> {
+    let parent = source.parent()?;
+    let mut name = source.file_name()?.to_owned();
+    name.push(".dmlock");
+    let vault = parent.join(name);
+    if source.try_exists().ok()? || !vault.is_file() {
+        return None;
+    }
+    Some(vault)
 }
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -196,17 +212,592 @@ fn create_zip(path: &Path, password: &str) -> ZipResult<PathBuf> {
     Ok(output)
 }
 
+pub(super) fn is_vault(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dmlock"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct LockedEntry {
+    name: String,
+    folder: bool,
+    #[serde(default)]
+    streams: Vec<String>,
+}
+
+fn vault_entries(source: &Path, original_name: &str) -> ZipResult<Vec<(PathBuf, LockedEntry)>> {
+    use std::os::windows::fs::MetadataExt;
+    let mut entries = Vec::new();
+    let mut queue = vec![source.to_owned()];
+    while let Some(path) = queue.pop() {
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_attributes() & 0x400 != 0
+            || crate::safety::classify_path_safety(&path)
+                .protected_reason()
+                .is_some()
+            || crate::storage::user_protected(&path, metadata.is_dir())
+        {
+            return Err("Protected or redirected items cannot be locked.".into());
+        }
+        let mut relative = PathBuf::from(original_name);
+        let suffix = path.strip_prefix(source)?;
+        if !suffix.as_os_str().is_empty() {
+            relative.push(suffix);
+        }
+        let name = relative
+            .to_str()
+            .filter(|_| safe_path(&relative))
+            .ok_or("Unsupported file name.")?
+            .replace('\\', "/");
+        if metadata.is_dir() {
+            for child in fs::read_dir(&path)? {
+                queue.push(child?.path());
+                if entries.len() + queue.len() >= 20_000 {
+                    return Err("Too many items to lock.".into());
+                }
+            }
+        }
+        let streams = if metadata.is_dir() {
+            Vec::new()
+        } else {
+            vault_file_streams(&File::open(&path)?)?
+        };
+        entries.push((
+            path,
+            LockedEntry {
+                name,
+                folder: metadata.is_dir(),
+                streams,
+            },
+        ));
+    }
+    entries.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+    Ok(entries)
+}
+
+fn digest(reader: &mut impl Read) -> ZipResult<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    io::copy(reader, &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
+struct CountedRead<R, F> {
+    reader: R,
+    count: F,
+}
+
+impl<R: Read, F: FnMut(u64)> Read for CountedRead<R, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let bytes = self.reader.read(buffer)?;
+        (self.count)(bytes as u64);
+        Ok(bytes)
+    }
+}
+
+fn progress_in_range(done: u64, total: u64, start: u8, end: u8) -> u8 {
+    start + (done.min(total) * u64::from(end - start) / total.max(1)) as u8
+}
+
+fn lock_item(source: &Path, password: &str, mut progress: impl FnMut(u8)) -> ZipResult<PathBuf> {
+    progress(0);
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    if password.chars().count() < 8 {
+        return Err("Use at least 8 password characters.".into());
+    }
+    let parent = source
+        .parent()
+        .ok_or("Select a file or folder below the drive root.")?;
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Unsupported source name.")?;
+    let canonical = source.canonicalize()?;
+    if !crate::storage::local_volume(&canonical)
+        || crate::storage::normalized(source) != crate::storage::normalized(&canonical)
+    {
+        return Err("Only direct local paths can be locked.".into());
+    }
+
+    let entries = vault_entries(source, name)?;
+    let mut total = 0u64;
+    for (path, entry) in entries.iter().filter(|(_, entry)| !entry.folder) {
+        total = total.saturating_add(fs::metadata(path)?.len());
+        for stream in &entry.streams {
+            total = total.saturating_add(fs::metadata(stream_path(path, stream)?)?.len());
+        }
+    }
+    if total > MAX_BYTES {
+        return Err("Lock supports up to 4 GiB per item.".into());
+    }
+    let output = parent.join(format!("{name}.dmlock"));
+    let file = File::create_new(&output)?;
+    let result = (|| -> ZipResult<()> {
+        progress(5);
+        let mut encrypted_bytes = 0u64;
+        let mut writer = zip::ZipWriter::new(file);
+        let options = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .large_file(true)
+            .with_aes_encryption(zip::AesMode::Aes256, password);
+        writer.start_file("index", options)?;
+        writer.write_all(&serde_json::to_vec(
+            &entries.iter().map(|(_, meta)| meta).collect::<Vec<_>>(),
+        )?)?;
+        for (i, (path, entry)) in entries.iter().enumerate() {
+            if !entry.folder {
+                writer.start_file(i.to_string(), options)?;
+                let mut input = File::open(path)?;
+                if vault_file_streams(&input)? != entry.streams {
+                    return Err("NTFS streams changed while locking.".into());
+                }
+                io::copy(
+                    &mut CountedRead {
+                        reader: &mut input,
+                        count: |size| {
+                            encrypted_bytes += size;
+                            progress(progress_in_range(encrypted_bytes, total, 5, 59));
+                        },
+                    },
+                    &mut writer,
+                )?;
+                for (stream_index, stream) in entry.streams.iter().enumerate() {
+                    writer.start_file(format!("{i}-s{stream_index}"), options)?;
+                    let reader = File::open(stream_path(path, stream)?)?;
+                    io::copy(
+                        &mut CountedRead {
+                            reader,
+                            count: |size| {
+                                encrypted_bytes += size;
+                                progress(progress_in_range(encrypted_bytes, total, 5, 59));
+                            },
+                        },
+                        &mut writer,
+                    )?;
+                }
+            }
+        }
+        writer.finish()?.sync_all()?;
+        progress(60);
+        let mut verified_bytes = 0u64;
+        let mut archive = zip::ZipArchive::new(File::open(&output)?)?;
+        let index = vault_index(&mut archive, password)?;
+        if index.iter().ne(entries.iter().map(|(_, meta)| meta)) {
+            return Err("Vault index verification failed.".into());
+        }
+        for (i, (path, entry)) in entries.iter().enumerate() {
+            if entry.folder {
+                continue;
+            }
+            let source = digest(&mut File::open(path)?)?;
+            let reader = archive.by_name_decrypt(&i.to_string(), password.as_bytes())?;
+            let verified = digest(&mut CountedRead {
+                reader,
+                count: |size| {
+                    verified_bytes += size;
+                    progress(progress_in_range(verified_bytes, total, 60, 89));
+                },
+            })?;
+            if source != verified {
+                return Err("Source changed or verification failed.".into());
+            }
+            for (stream_index, stream) in entry.streams.iter().enumerate() {
+                let source = digest(&mut File::open(stream_path(path, stream)?)?)?;
+                let reader = archive
+                    .by_name_decrypt(&format!("{i}-s{stream_index}"), password.as_bytes())?;
+                let verified = digest(&mut CountedRead {
+                    reader,
+                    count: |size| {
+                        verified_bytes += size;
+                        progress(progress_in_range(verified_bytes, total, 60, 89));
+                    },
+                })?;
+                if source != verified {
+                    return Err("NTFS stream verification failed.".into());
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&output);
+        return Err(error);
+    }
+    progress(90);
+    // Keep the verified vault even if Windows prevents removing part of the original.
+    if vault_entries(source, name)? != entries {
+        return Err(format!(
+            "Source changed. Originals kept; verified vault: {}",
+            output.display()
+        )
+        .into());
+    }
+    let removal =
+        (|| -> ZipResult<()> {
+            let mut archive = zip::ZipArchive::new(File::open(&output)?)?;
+            for (i, (path, entry)) in entries.iter().enumerate() {
+                if !entry.folder {
+                    let expected =
+                        digest(&mut archive.by_name_decrypt(&i.to_string(), password.as_bytes())?)?;
+                    remove_verified_file(path, expected, &entry.streams, |stream_index| {
+                        digest(&mut archive.by_name_decrypt(
+                            &format!("{i}-s{stream_index}"),
+                            password.as_bytes(),
+                        )?)
+                    })?;
+                    progress(progress_in_range(
+                        i as u64 + 1,
+                        entries.len() as u64,
+                        90,
+                        99,
+                    ));
+                }
+            }
+            // Remove only known empty directories; new or unverified data stays in place.
+            for (path, entry) in entries.iter().rev() {
+                if entry.folder {
+                    fs::remove_dir(path)?;
+                }
+            }
+            Ok(())
+        })();
+    removal.map_err(|error| {
+        format!(
+            "Original content remains: {error}. Verified vault: {}",
+            output.display()
+        )
+    })?;
+    progress(100);
+    Ok(output)
+}
+
+fn vault_file_streams(file: &File) -> ZipResult<Vec<String>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FileStreamInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if info.nNumberOfLinks != 1 || info.dwFileAttributes & 0x400 != 0 {
+        return Err("Hard-linked or redirected files cannot be locked.".into());
+    }
+    // FILE_STREAM_INFO starts with NextEntryOffset and StreamNameLength.
+    let mut streams = [0u64; 8192];
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            streams.as_mut_ptr().cast(),
+            std::mem::size_of_val(&streams) as u32,
+        )
+    };
+    if success == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let data: &[u8] = unsafe {
+        std::slice::from_raw_parts(streams.as_ptr().cast(), std::mem::size_of_val(&streams))
+    };
+    let mut result = Vec::new();
+    let mut offset = 0;
+    loop {
+        let header = data
+            .get(offset..offset + 24)
+            .ok_or("Invalid NTFS stream metadata.")?;
+        let next = u32::from_le_bytes(header[..4].try_into()?) as usize;
+        let length = u32::from_le_bytes(header[4..8].try_into()?) as usize;
+        let raw = data
+            .get(offset + 24..offset + 24 + length)
+            .ok_or("Invalid NTFS stream name.")?;
+        if length == 0 || length % 2 != 0 {
+            return Err("Invalid NTFS stream name.".into());
+        }
+        let utf16: Vec<_> = raw
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let name = String::from_utf16(&utf16)?;
+        if name != "::$DATA" {
+            let stream = name
+                .strip_prefix(':')
+                .and_then(|name| name.strip_suffix(":$DATA"))
+                .ok_or("Unsupported NTFS stream type.")?;
+            if !safe_stream_name(stream) {
+                return Err("Unsupported NTFS stream name.".into());
+            }
+            result.push(stream.to_owned());
+        }
+        if next == 0 {
+            break;
+        }
+        if next < 24 + length || next > data.len() - offset {
+            return Err("Invalid NTFS stream offsets.".into());
+        }
+        offset += next;
+    }
+    result.sort_unstable();
+    Ok(result)
+}
+
+fn safe_stream_name(stream: &str) -> bool {
+    !stream.is_empty()
+        && stream.len() <= 255
+        && !stream
+            .chars()
+            .any(|c| c.is_control() || ":/\\<>|?*\"".contains(c))
+}
+
+fn stream_path(path: &Path, stream: &str) -> ZipResult<PathBuf> {
+    if !safe_stream_name(stream) {
+        return Err("Unsafe NTFS stream name.".into());
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(":");
+    name.push(stream);
+    name.push(":$DATA");
+    Ok(name.into())
+}
+
+fn remove_verified_file(
+    path: &Path,
+    expected: [u8; 32],
+    streams: &[String],
+    mut stream_digest: impl FnMut(usize) -> ZipResult<[u8; 32]>,
+) -> ZipResult<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let mut file = fs::OpenOptions::new()
+        .access_mode(0x8000_0000 | 0x0001_0000) // GENERIC_READ | DELETE
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if vault_file_streams(&file)? != streams || digest(&mut file)? != expected {
+        return Err(format!("Source changed: {}", path.display()).into());
+    }
+    let mut verified_streams = Vec::with_capacity(streams.len());
+    for (i, stream) in streams.iter().enumerate() {
+        let mut file_stream = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(stream_path(path, stream)?)?;
+        if digest(&mut file_stream)? != stream_digest(i)? {
+            return Err(format!("NTFS stream changed: {}", path.display()).into());
+        }
+        verified_streams.push(file_stream);
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let success = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    };
+    if success == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+fn vault_index(archive: &mut zip::ZipArchive<File>, password: &str) -> ZipResult<Vec<LockedEntry>> {
+    let mut index = archive.by_name_decrypt("index", password.as_bytes())?;
+    if !index.encrypted() || index.size() > 16 * 1024 * 1024 {
+        return Err("Invalid locked item index.".into());
+    }
+    let mut bytes = Vec::new();
+    (&mut index)
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    let entries: Vec<LockedEntry> = serde_json::from_slice(&bytes)?;
+    if entries.is_empty() || entries.len() > 20_000 || bytes.len() as u64 != index.size() {
+        return Err("Invalid locked item index.".into());
+    }
+    Ok(entries)
+}
+
+fn unlock_item(source: &Path, password: &str) -> ZipResult<UnlockedSession> {
+    let mut archive = zip::ZipArchive::new(File::open(source)?)?;
+    let entries = vault_index(&mut archive, password)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let output = std::env::temp_dir().join(format!("dm-view-{}-{stamp}", std::process::id()));
+    fs::create_dir(&output)?;
+    let session = UnlockedSession { folder: output.clone(), viewer: None };
+    let result = (|| -> ZipResult<()> {
+        let mut remaining = MAX_BYTES;
+        for (i, entry) in entries.iter().enumerate() {
+            let relative = Path::new(&entry.name);
+            if relative.as_os_str().is_empty() || !safe_path(relative) {
+                return Err("Unsafe path in locked item.".into());
+            }
+            let destination = output.join(relative);
+            if entry.folder {
+                fs::create_dir_all(destination)?;
+            } else {
+                let mut file = archive.by_name_decrypt(&i.to_string(), password.as_bytes())?;
+                if !file.encrypted() || file.size() > remaining {
+                    return Err("Invalid or oversized locked content.".into());
+                }
+                fs::create_dir_all(destination.parent().ok_or("Invalid output path.")?)?;
+                let expected = file.size();
+                let bytes = io::copy(
+                    &mut (&mut file).take(remaining + 1),
+                    &mut File::create_new(&destination)?,
+                )?;
+                if bytes != expected {
+                    return Err("Locked item verification failed.".into());
+                }
+                remaining -= bytes;
+                drop(file);
+                for (stream_index, stream) in entry.streams.iter().enumerate() {
+                    let mut content = archive
+                        .by_name_decrypt(&format!("{i}-s{stream_index}"), password.as_bytes())?;
+                    let expected = content.size();
+                    if !content.encrypted() || expected > remaining {
+                        return Err("Invalid or oversized NTFS stream.".into());
+                    }
+                    let path = stream_path(&destination, stream)?;
+                    let mut output_stream = File::create_new(&path)?;
+                    let written =
+                        io::copy(&mut (&mut content).take(remaining + 1), &mut output_stream)?;
+                    if written != expected {
+                        return Err("NTFS stream extraction verification failed.".into());
+                    }
+                    remaining -= written;
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        if let Err(cleanup) = fs::remove_dir_all(&output) {
+            return Err(format!(
+                "{error}. Could not remove partial output at {}: {cleanup}",
+                output.display()
+            )
+            .into());
+        }
+        return Err(error);
+    }
+    Ok(session)
+}
+
+struct UnlockedSession {
+    folder: PathBuf,
+    viewer: Option<std::process::Child>,
+}
+
+impl UnlockedSession {
+    fn open(&mut self) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let powershell = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::other("Windows directory unavailable"))?
+            .join(r"System32\WindowsPowerShell1.0\powershell.exe");
+        self.viewer = Some(std::process::Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", include_str!("locked_viewer.ps1")])
+            .env("DISKMANAGEMENT_VIEW_ROOT", &self.folder)
+            .env("DISKMANAGEMENT_VIEW_PARENT", std::process::id().to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?);
+        Ok(())
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        if let Some(viewer) = self.viewer.as_mut() {
+            if viewer.try_wait()?.is_none() {
+                viewer.kill()?;
+                viewer.wait()?;
+            }
+            self.viewer = None;
+        }
+        match fs::remove_dir_all(&self.folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+impl Drop for UnlockedSession {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Operation {
     Browse,
     Extract,
     Create,
+    Lock,
+    Unlock,
 }
 
 enum Update {
     Contents(usize, Vec<String>, bool),
     Extracted(PathBuf),
+    Unlocked(UnlockedSession),
     Created(PathBuf),
+}
+
+pub(crate) fn open_password_popup(path: PathBuf) -> eframe::Result<()> {
+    eframe::run_native(
+        "DiskManagement Unlock",
+        eframe::NativeOptions {
+            centered: true,
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Unlock file")
+                .with_inner_size([400.0, 220.0])
+                .with_resizable(false)
+                .with_maximize_button(false)
+                .with_icon(super::icons::app_window_icon()),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::ThemePreference::System);
+            Ok(Box::new(PasswordPopup { path, tools: ZipTools::default() }))
+        }),
+    )
+}
+
+struct PasswordPopup {
+    path: PathBuf,
+    tools: ZipTools,
+}
+
+impl eframe::App for PasswordPopup {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let native_close = ui.input(|input| input.viewport().close_requested());
+        if native_close && !self.tools.can_close_window() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+
+        ui.add_space(8.0);
+        ui.heading("Enter password");
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str()).to_string_lossy();
+        ui.add(egui::Label::new(name.as_ref()).truncate())
+            .on_hover_text(name.as_ref());
+        ui.add_space(8.0);
+        if is_vault(&self.path) {
+            self.tools.render(ui, &self.path, true);
+        } else {
+            ui.label("This file is not a DiskManagement locked item.");
+        }
+        let idle = !self.tools.operation_busy();
+        let cancel = ui.add_enabled(idle, egui::Button::new("Cancel")).clicked()
+            || (idle && ui.input(|input| input.key_pressed(egui::Key::Escape)));
+        if cancel || (self.tools.session_finished && self.tools.error.is_none()) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -218,15 +809,52 @@ pub(super) struct ZipTools {
     password: String,
     confirm_password: String,
     created: Option<PathBuf>,
+    lock_open: bool,
+    password_focused: bool,
+    lock_progress: Arc<AtomicU8>,
+    lock_confirmed: bool,
+    locked_item: Option<PathBuf>,
     extracted: Option<PathBuf>,
+    unlocked: Option<UnlockedSession>,
+    session_finished: bool,
     error: Option<String>,
 }
 
 impl ZipTools {
+    pub(super) fn operation_busy(&self) -> bool {
+        self.request.is_some() || self.unlocked.is_some()
+    }
+
+    pub(super) fn can_close_window(&mut self) -> bool {
+        if matches!(self.operation, Some(Operation::Unlock)) && self.request.is_some() {
+            return false;
+        }
+        if let Some(session) = self.unlocked.as_mut() {
+            if let Err(error) = session.close() {
+                self.error = Some(format!("Could not remove temporary copy: {error}"));
+                return false;
+            }
+            self.unlocked = None;
+        }
+        true
+    }
+
+    pub(super) fn lock_busy(&self) -> bool {
+        matches!(self.operation, Some(Operation::Lock)) && self.request.is_some()
+    }
+
+    pub(super) fn take_locked_item(&mut self) -> Option<PathBuf> {
+        self.locked_item.take()
+    }
+
+    pub(super) fn open_lock(&mut self) {
+        self.lock_open = true;
+    }
+
     pub(super) fn open(&mut self, ctx: &egui::Context, path: &Path, folder: bool) {
         if !folder && is_zip(path) {
             self.start(ctx, path, Operation::Browse);
-        } else {
+        } else if !is_vault(path) {
             self.create_open = true;
         }
     }
@@ -238,7 +866,10 @@ impl ZipTools {
         let password = std::mem::take(&mut self.password);
         self.confirm_password.clear();
         self.operation = Some(operation);
+        self.lock_progress.store(0, Ordering::Relaxed);
+        let lock_progress = Arc::clone(&self.lock_progress);
         self.error = None;
+        self.session_finished = false;
         self.request = Some(rx);
         std::thread::spawn(move || {
             let result = match operation {
@@ -246,6 +877,13 @@ impl ZipTools {
                     .map(|(count, names, encrypted)| Update::Contents(count, names, encrypted)),
                 Operation::Extract => extract(&path, &password).map(Update::Extracted),
                 Operation::Create => create_zip(&path, &password).map(Update::Created),
+                Operation::Lock => lock_item(&path, &password, |percent| {
+                    if lock_progress.swap(percent, Ordering::Relaxed) != percent {
+                        ctx.request_repaint();
+                    }
+                })
+                .map(Update::Created),
+                Operation::Unlock => unlock_item(&path, &password).map(Update::Unlocked),
             };
             let _ = tx.send(result.map_err(|error| error.to_string()));
             ctx.request_repaint();
@@ -261,8 +899,24 @@ impl ZipTools {
                         Ok(Update::Contents(count, names, encrypted)) => {
                             self.contents = Some((count, names, encrypted))
                         }
-                        Ok(Update::Created(path)) => self.created = Some(path),
+                        Ok(Update::Created(path)) => {
+                            if matches!(self.operation, Some(Operation::Lock)) {
+                                self.locked_item = Some(path.clone());
+                            }
+                            self.created = Some(path);
+                        }
                         Ok(Update::Extracted(folder)) => self.extracted = Some(folder),
+                        Ok(Update::Unlocked(mut session)) => {
+                            if let Err(error) = session.open() {
+                                self.error = Some(format!("Could not start private viewer: {error}"));
+                                if let Err(cleanup) = session.close() {
+                                    self.error = Some(format!("Could not remove temporary copy: {cleanup}"));
+                                    self.unlocked = Some(session);
+                                }
+                            } else {
+                                self.unlocked = Some(session);
+                            }
+                        }
                         Err(error) => self.error = Some(error),
                     }
                 }
@@ -277,20 +931,84 @@ impl ZipTools {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
             && !path.is_dir();
-        if self.request.is_some() {
+        if self.request.is_some() && matches!(self.operation, Some(Operation::Lock)) {
+            let percent = self.lock_progress.load(Ordering::Relaxed).min(99);
+            let phase = match percent {
+                0..=4 => "Preparing files",
+                5..=59 => "Encrypting",
+                60..=89 => "Verifying encrypted copy",
+                _ => "Replacing original",
+            };
+            ui.add(
+                egui::ProgressBar::new(f32::from(percent) / 100.0)
+                    .text(format!("{phase} · {percent}%")),
+            );
+        } else if self.request.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(match self.operation {
                     Some(Operation::Extract) => "Extracting ZIP…",
                     Some(Operation::Create) => "Creating ZIP…",
+                    Some(Operation::Lock) => "Encrypting and verifying…",
+                    Some(Operation::Unlock) => "Unlocking…",
                     _ => "Reading ZIP…",
                 });
             });
+        } else if is_vault(path) {
+            if let Some(session) = self.unlocked.as_mut() {
+                let finished = session.viewer.as_mut().map_or(Ok(true), |viewer| {
+                    viewer.try_wait().map(|status| {
+                        if status.is_some_and(|status| !status.success()) {
+                            self.error = Some("The private viewer closed with an error.".into());
+                        }
+                        status.is_some()
+                    })
+                });
+                ui.label("Private viewing session");
+                if ui.button("Close and lock").clicked() || matches!(finished, Ok(true)) {
+                    match session.close() {
+                        Ok(()) => {
+                            self.unlocked = None;
+                            self.session_finished = true;
+                        }
+                        Err(error) => self.error = Some(format!("Could not remove temporary copy: {error}")),
+                    }
+                } else if let Err(error) = finished {
+                    self.error = Some(format!("Could not check private viewer: {error}"));
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
+            } else {
+                ui.weak("The temporary copy is removed when the private viewer closes.");
+                let password = ui.add(
+                    egui::TextEdit::singleline(&mut self.password)
+                        .password(true)
+                        .hint_text("Password"),
+                );
+                if !self.password_focused {
+                    password.request_focus();
+                    self.password_focused = true;
+                }
+                let submit =
+                    password.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let allowed = allow_write && !self.password.is_empty();
+                if ui
+                    .add_enabled(allowed, egui::Button::new("Unlock and open…"))
+                    .clicked()
+                    || (allowed && submit)
+                {
+                    self.password_focused = false;
+                    self.start(ui.ctx(), path, Operation::Unlock);
+                }
+            }
         } else if is_zip {
             if self.contents.is_none() && ui.button("Browse ZIP").clicked() {
                 self.start(ui.ctx(), path, Operation::Browse);
             }
-        } else if allow_write && path.parent().is_some() && self.created.is_none() {
+        } else if allow_write
+            && path.parent().is_some()
+            && self.created.is_none()
+            && !self.lock_open
+        {
             if self.create_open {
                 ui.label("Create ZIP next to this item");
                 ui.add(
@@ -325,9 +1043,61 @@ impl ZipTools {
                 self.create_open = true;
             }
         }
+        if allow_write
+            && !is_vault(path)
+            && self.request.is_none()
+            && self.created.is_none()
+            && !self.create_open
+        {
+            if self.lock_open {
+                ui.label("Lock with password");
+                ui.weak("After verifying the encrypted copy, DiskManagement removes the original outside the Recycle Bin. Keep your password. Existing copies and cached previews are unaffected.");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.password)
+                        .password(true)
+                        .hint_text("Password (8+ characters)"),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.confirm_password)
+                        .password(true)
+                        .hint_text("Confirm password"),
+                );
+                ui.checkbox(
+                    &mut self.lock_confirmed,
+                    "Replace the original with the encrypted copy",
+                );
+                if ui
+                    .add_enabled(
+                        self.lock_confirmed
+                            && self.password.chars().count() >= 8
+                            && self.password == self.confirm_password,
+                        egui::Button::new("Lock item"),
+                    )
+                    .clicked()
+                {
+                    self.lock_confirmed = false;
+                    self.start(ui.ctx(), path, Operation::Lock);
+                }
+                if ui.button("Cancel lock").clicked() {
+                    self.lock_open = false;
+                    self.lock_confirmed = false;
+                    self.password.clear();
+                    self.confirm_password.clear();
+                }
+            } else if ui.button("Lock with password…").clicked() {
+                self.lock_open = true;
+            }
+        }
+        if self.created.is_some() && matches!(self.operation, Some(Operation::Lock)) {
+            ui.add(egui::ProgressBar::new(1.0).text("Locked · 100%"));
+        }
         if let Some(output) = &self.created {
             ui.horizontal_wrapped(|ui| {
-                ui.label("ZIP created.");
+                ui.label(if is_vault(output) {
+                    "Item locked."
+                } else {
+                    "ZIP created."
+                });
                 if ui.button("Show archive").clicked() {
                     crate::actions::open_in_explorer(output);
                 }
@@ -366,7 +1136,11 @@ impl ZipTools {
         }
         if let Some(folder) = &self.extracted {
             ui.horizontal_wrapped(|ui| {
-                ui.label("ZIP extracted.");
+                ui.label(if is_vault(path) {
+                    "Readable copy exported."
+                } else {
+                    "ZIP extracted."
+                });
                 if ui.button("Open output folder").clicked() {
                     crate::actions::open_in_explorer(folder);
                 }
@@ -382,6 +1156,99 @@ impl ZipTools {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn vault_preserves_download_metadata_stream() {
+        let root = std::env::temp_dir().join(format!("dm-vault-stream-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("download.jpg");
+        let metadata = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        fs::write(&file, b"image payload").unwrap();
+        fs::write(stream_path(&file, "Zone.Identifier").unwrap(), metadata).unwrap();
+        let vault = lock_item(&file, "fixture-password", |_| {}).unwrap();
+        assert!(!file.exists());
+        assert!(unlock_item(&vault, "wrong-password").is_err());
+        let session = unlock_item(&vault, "fixture-password").unwrap();
+        let exported = session.folder.join("download.jpg");
+        assert_eq!(fs::read(&exported).unwrap(), b"image payload");
+        assert_eq!(
+            fs::read(stream_path(&exported, "Zone.Identifier").unwrap()).unwrap(),
+            metadata
+        );
+        drop(session);
+        assert!(!exported.exists());
+        assert!(vault.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lock_progress_renders_percentage_before_and_after_success() {
+        let (tx, rx) = mpsc::channel();
+        let mut tools = ZipTools {
+            request: Some(rx),
+            operation: Some(Operation::Lock),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut labels = || {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                tools.render(ui, Path::new("test.jpg"), true)
+            });
+            frame.textures_delta.clear();
+            frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(labels().iter().any(|label| label == "Preparing files · 0%"));
+        tx.send(Ok(Update::Created(PathBuf::from("test.jpg.dmlock"))))
+            .unwrap();
+        assert!(labels().iter().any(|label| label == "Locked · 100%"));
+    }
+
+    #[test]
+    fn vault_hides_names_rejects_wrong_password_and_restores_nested_files() {
+        let root = std::env::temp_dir().join(format!("dm-vault-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let folder = root.join("album");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("secret.jpg"), b"image-payload").unwrap();
+        let mut progress = Vec::new();
+        let vault = lock_item(&folder, "fixture-password", |percent| {
+            progress.push(percent)
+        })
+        .unwrap();
+        assert_eq!(progress.first(), Some(&0));
+        assert_eq!(progress.last(), Some(&100));
+        assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
+        for phase in [5, 59, 60, 89, 90] {
+            assert!(progress.contains(&phase));
+        }
+        assert!(!folder.exists());
+        let bytes = fs::read(&vault).unwrap();
+        assert!(
+            !bytes
+                .windows(b"secret.jpg".len())
+                .any(|part| part == b"secret.jpg")
+        );
+        assert!(unlock_item(&vault, "wrong-password").is_err());
+        assert!(!vault.with_extension("unlocked").exists());
+        let output = unlock_item(&vault, "fixture-password").unwrap();
+        assert_eq!(
+            fs::read(output.folder.join("album/secret.jpg")).unwrap(),
+            b"image-payload"
+        );
+        assert_ne!(unlock_item(&vault, "fixture-password").unwrap().folder, output.folder);
+        let temporary = output.folder.clone();
+        drop(output);
+        assert!(!temporary.exists());
+        assert!(vault.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn zip_preview_extracts_and_rejects_traversal() {

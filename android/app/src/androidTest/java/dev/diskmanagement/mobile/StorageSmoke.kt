@@ -7,6 +7,12 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.runBlocking
 
 class StorageSmoke : Instrumentation() {
@@ -145,6 +151,52 @@ class StorageSmoke : Instrumentation() {
         node("Delete selected (1)")
         click("Done")
         check(folderChanges == 0) { "Backing out of the type filter navigated out of the active folder" }
+        val called = java.util.concurrent.atomic.AtomicReference<String>()
+        runOnMainSync {
+            activity.setContent {
+                var browser by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                var selected by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<FileTypeSummary?>(null) }
+                val types = listOf(FileTypeSummary(".jpg", 1024, 1), FileTypeSummary(".txt", 512, 1),
+                    FileTypeSummary(".mp4", 256, 1), FileTypeSummary(".zip", 128, 1))
+                androidx.compose.runtime.CompositionLocalProvider(LocalFileReview provides { called.set(it.name) }) {
+                    if (browser) FileTypeBrowser(fixture, types, "", {}, selected, { selected = it },
+                        back = { if (selected != null) selected = null else browser = false }, reviewOpen = false)
+                    else OverviewFileTypes(true, types, "", {}, { browser = true }, { selected = it; browser = true })
+                }
+            }
+        }
+        click("View all 4 types")
+        node("← Overview")
+        click(".jpg")
+        node("← File types")
+        click("sample.JPG")
+        check(called.get() == "sample.JPG")
+        click("← File types")
+        node(".zip")
+        click("← Overview")
+        node("View all 4 types")
+
+        val refreshed = java.util.concurrent.atomic.AtomicBoolean()
+        val telemetry = readDeviceTelemetry(targetContext).copy(
+            lowMemory = true, batteryHealth = android.os.BatteryManager.BATTERY_HEALTH_GOOD,
+            deviceThermalStatus = android.os.PowerManager.THERMAL_STATUS_SEVERE
+        )
+        runOnMainSync {
+            activity.setContent {
+                Box(Modifier.width(300.dp)) {
+                    HardwareHealthCard(telemetry) { refreshed.set(true) }
+                }
+            }
+        }
+        node("Hardware Monitor")
+        node("Storage")
+        node("RAM")
+        node("Battery")
+        node("Device thermal status")
+        node("Severe")
+        click("Refresh")
+        check(refreshed.get())
+
     }
 
     private fun checkFileTools() {
