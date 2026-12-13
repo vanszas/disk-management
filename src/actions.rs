@@ -141,9 +141,13 @@ pub fn open_with_app_chooser(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("Path does not exist: {}", path.display()));
     }
-    let arg = format!("shell32.dll,OpenAs_RunDLL {}", path.display());
-    Command::new("rundll32.exe")
-        .arg(arg)
+    let rundll = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| root.join(r"System32\rundll32.exe"))
+        .filter(|candidate| candidate.exists())
+        .unwrap_or_else(|| PathBuf::from("rundll32.exe"));
+    Command::new(rundll)
+        .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", path.display()))
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Failed opening Windows app chooser: {e}"))

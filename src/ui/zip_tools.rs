@@ -628,7 +628,7 @@ fn unlock_item(source: &Path, password: &str) -> ZipResult<UnlockedSession> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
     let output = std::env::temp_dir().join(format!("dm-view-{}-{stamp}", std::process::id()));
     fs::create_dir(&output)?;
-    let session = UnlockedSession { folder: output.clone(), viewer: None };
+    let session = UnlockedSession { folder: output.clone(), files: Vec::new() };
     let result = (|| -> ZipResult<()> {
         let mut remaining = MAX_BYTES;
         for (i, entry) in entries.iter().enumerate() {
@@ -688,38 +688,48 @@ fn unlock_item(source: &Path, password: &str) -> ZipResult<UnlockedSession> {
     Ok(session)
 }
 
+fn collect_unlocked_files(root: &Path) -> Vec<(String, PathBuf)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(root, &path, out);
+            } else if meta.is_file() {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, path));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
+}
+
 struct UnlockedSession {
     folder: PathBuf,
-    viewer: Option<std::process::Child>,
+    files: Vec<(String, PathBuf)>,
 }
 
 impl UnlockedSession {
-    fn open(&mut self) -> io::Result<()> {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-        let powershell = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("Windows directory unavailable"))?
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        self.viewer = Some(std::process::Command::new(powershell)
-            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", include_str!("locked_viewer.ps1")])
-            .env("DISKMANAGEMENT_VIEW_ROOT", &self.folder)
-            .env("DISKMANAGEMENT_VIEW_PARENT", std::process::id().to_string())
-            .env("DISKMANAGEMENT_VIEW_ICON", std::env::current_exe()?)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?);
+    fn open(&mut self) -> Result<(), String> {
+        self.files = collect_unlocked_files(&self.folder);
+        if self.files.len() == 1 {
+            crate::actions::open_with_app_chooser(&self.files[0].1)?;
+        }
         Ok(())
     }
 
     fn close(&mut self) -> io::Result<()> {
-        if let Some(viewer) = self.viewer.as_mut() {
-            if viewer.try_wait()?.is_none() {
-                viewer.kill()?;
-                viewer.wait()?;
-            }
-            self.viewer = None;
-        }
         match fs::remove_dir_all(&self.folder) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
@@ -756,8 +766,8 @@ pub(crate) fn open_password_popup(path: PathBuf) -> eframe::Result<()> {
             centered: true,
             viewport: egui::ViewportBuilder::default()
                 .with_title("Unlock file")
-                .with_inner_size([400.0, 220.0])
-                .with_resizable(false)
+                .with_inner_size([480.0, 320.0])
+                .with_resizable(true)
                 .with_maximize_button(false)
                 .with_icon(super::icons::app_window_icon()),
             ..Default::default()
@@ -909,14 +919,9 @@ impl ZipTools {
                         Ok(Update::Extracted(folder)) => self.extracted = Some(folder),
                         Ok(Update::Unlocked(mut session)) => {
                             if let Err(error) = session.open() {
-                                self.error = Some(format!("Could not start private viewer: {error}"));
-                                if let Err(cleanup) = session.close() {
-                                    self.error = Some(format!("Could not remove temporary copy: {cleanup}"));
-                                    self.unlocked = Some(session);
-                                }
-                            } else {
-                                self.unlocked = Some(session);
+                                self.error = Some(error);
                             }
+                            self.unlocked = Some(session);
                         }
                         Err(error) => self.error = Some(error),
                     }
@@ -957,29 +962,50 @@ impl ZipTools {
             });
         } else if is_vault(path) {
             if let Some(session) = self.unlocked.as_mut() {
-                let finished = session.viewer.as_mut().map_or(Ok(true), |viewer| {
-                    viewer.try_wait().map(|status| {
-                        if status.is_some_and(|status| !status.success()) {
-                            self.error = Some("The private viewer closed with an error.".into());
-                        }
-                        status.is_some()
-                    })
-                });
-                ui.label("Private viewing session");
-                if ui.button("Close and lock").clicked() || matches!(finished, Ok(true)) {
+                ui.label("Unlocked session · choose any installed app to open");
+                ui.weak("Temporary copy is removed when you click Close and lock.");
+                if session.files.is_empty() {
+                    ui.weak("This vault contains no files.");
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(150.0)
+                        .show(ui, |ui| {
+                            for (label, file_path) in &session.files {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(label.as_str()).truncate())
+                                        .on_hover_text(label.as_str());
+                                    if ui.button("Choose App...").clicked() {
+                                        match crate::actions::open_with_app_chooser(file_path) {
+                                            Ok(()) => self.error = None,
+                                            Err(error) => self.error = Some(error),
+                                        }
+                                    }
+                                    if ui.button("Default").clicked() {
+                                        match crate::actions::open_with_default_app(file_path) {
+                                            Ok(()) => self.error = None,
+                                            Err(error) => self.error = Some(error),
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                }
+                if ui.button("Close and lock").clicked() {
                     match session.close() {
                         Ok(()) => {
                             self.unlocked = None;
                             self.session_finished = true;
+                            self.error = None;
                         }
-                        Err(error) => self.error = Some(format!("Could not remove temporary copy: {error}")),
+                        Err(error) => {
+                            self.error = Some(format!(
+                                "Close the external app first, then click Close and lock ({error})"
+                            ));
+                        }
                     }
-                } else if let Err(error) = finished {
-                    self.error = Some(format!("Could not check private viewer: {error}"));
                 }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
             } else {
-                ui.weak("The temporary copy is removed when the private viewer closes.");
+                ui.weak("Unlocks to a temporary copy until you click Close and lock.");
                 let password = ui.add(
                     egui::TextEdit::singleline(&mut self.password)
                         .password(true)
@@ -1300,5 +1326,32 @@ mod tests {
         })();
         fs::remove_dir_all(dir).unwrap();
         result.unwrap();
+    }
+
+    #[test]
+    fn collect_unlocked_files_sorts_relative_paths_and_close_cleans_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "dm-unlock-files-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nested = dir.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("b.mp3"), b"audio").unwrap();
+        fs::write(dir.join("a.mp4"), b"video").unwrap();
+
+        let collected = collect_unlocked_files(&dir);
+        let labels: Vec<&str> = collected.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, vec!["a.mp4", "sub/b.mp3"]);
+
+        let mut session = UnlockedSession {
+            folder: dir.clone(),
+            files: collected,
+        };
+        session.close().unwrap();
+        assert!(!dir.exists());
     }
 }

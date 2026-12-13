@@ -4,6 +4,11 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.16] - 2026-12-13
+
+### Fixed
+- **Windows Explorer `.dmlock` Double-Click & App Chooser**: Replaced the custom PowerShell/WPF `MediaElement` locked-file viewer (`locked_viewer.ps1`) with the native Windows **Open with** app chooser (`Choose App...` / `Default`) when unlocking `.dmlock` items from File Explorer (`--unlock`) or Spotlight Preview, and fixed `open_with_app_chooser` argument passing via `CommandExt::raw_arg` for `rundll32.exe shell32.dll,OpenAs_RunDLL`.
+
 ## [0.4.15] - 2026-12-13
 
 ### Changed
