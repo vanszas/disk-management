@@ -79,6 +79,8 @@ impl UsageStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledApp {
+    #[serde(default)]
+    pub icon_path: Option<PathBuf>,
     pub name: String,
     pub publisher: String,
     pub version: String,

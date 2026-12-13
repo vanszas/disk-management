@@ -6,7 +6,11 @@ use crate::ui::theme::{
     text_primary, truncate_middle,
 };
 use egui::{RichText, ScrollArea};
-use std::sync::mpsc::Sender;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+
+type IconResult = (PathBuf, Option<egui::ColorImage>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppFilter {
@@ -30,10 +34,22 @@ pub struct AppsViewState {
     pub sort_desc: bool,
     pub hide_protected: bool,
     pub pending_uninstall: Option<String>,
+    icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    icon_request: SyncSender<(PathBuf, egui::Context)>,
+    icon_results: Receiver<IconResult>,
 }
 
 impl Default for AppsViewState {
     fn default() -> Self {
+        let (icon_request, requests) = mpsc::sync_channel::<(PathBuf, egui::Context)>(32);
+        let (results, icon_results) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((path, ctx)) = requests.recv() {
+                let image = super::preview::load_shell_icon(&path);
+                if results.send((path, image)).is_err() { break; }
+                ctx.request_repaint();
+            }
+        });
         Self {
             search: String::new(),
             filter: AppFilter::All,
@@ -41,6 +57,9 @@ impl Default for AppsViewState {
             sort_desc: false,
             hide_protected: true,
             pending_uninstall: None,
+            icons: HashMap::new(),
+            icon_request,
+            icon_results,
         }
     }
 }
@@ -53,6 +72,10 @@ pub fn render_apps_view(
     action_tx: &Sender<ScanMessage>,
     on_action_started: &mut Option<String>,
 ) {
+    for (path, image) in state.icon_results.try_iter() {
+        let texture = image.map(|img| ui.ctx().load_texture(path.display().to_string(), img, egui::TextureOptions::LINEAR));
+        state.icons.insert(path, texture);
+    }
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut state.filter, AppFilter::All, "All");
         ui.selectable_value(&mut state.filter, AppFilter::Unused, "Unused");
@@ -172,7 +195,7 @@ pub fn render_apps_view(
             .id_salt("apps_table_scroll")
             .auto_shrink([false, false])
             .show_rows(ui, 36.0, indices.len(), |ui, range| {
-                let max_name_chars = ((name_w / 7.2) as usize).max(16);
+                let max_name_chars = (((name_w - 24.0) / 7.2) as usize).max(12);
                 let max_pub_chars = ((pub_w / 7.0) as usize).max(12);
                 let max_usage_chars = ((usage_w / 6.8) as usize).max(16);
 
@@ -192,6 +215,20 @@ pub fn render_apps_view(
                         ui.horizontal(|ui| {
                             table_cell(ui, name_w, 24.0, false, |ui| {
                                 status_dot(ui, status_color);
+                                if let Some(path) = &app.icon_path {
+                                    if !state.icons.contains_key(path)
+                                        && state.icon_request.try_send((path.clone(), ui.ctx().clone())).is_ok()
+                                    {
+                                        state.icons.insert(path.clone(), None);
+                                    }
+                                    if let Some(Some(icon)) = state.icons.get(path) {
+                                        ui.image((icon.id(), egui::vec2(16.0, 16.0)));
+                                    } else {
+                                        ui.add_space(16.0 + ui.spacing().item_spacing.x);
+                                    }
+                                } else {
+                                    ui.add_space(16.0 + ui.spacing().item_spacing.x);
+                                }
                                 let title = if app.version.is_empty() {
                                     app.name.clone()
                                 } else {

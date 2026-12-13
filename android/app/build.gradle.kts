@@ -12,8 +12,8 @@ android {
         applicationId = "dev.diskmanagement.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.4.12"
+        versionCode = 10
+        versionName = "0.4.13"
         providers.gradleProperty("diskManagementAbi").orNull?.let { ndk.abiFilters.add(it) }
         testInstrumentationRunner = "dev.diskmanagement.mobile.StorageSmoke"
     }
@@ -56,3 +56,10 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 }
+
+val bundleChangelog by tasks.registering(Sync::class) {
+    from(rootProject.file("../CHANGELOG.md"))
+    into(layout.buildDirectory.dir("generated/changelog"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/changelog"))
+tasks.named("preBuild").configure { dependsOn(bundleChangelog) }

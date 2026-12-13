@@ -26,6 +26,10 @@ class StorageSmoke : Instrumentation() {
 
     override fun onStart() {
         try {
+            val installed = "v" + currentAppVersion(targetContext).removePrefix("v")
+            val changelog = targetContext.assets.open("CHANGELOG.md").bufferedReader().use { parseReleaseNotes(it.readText()) }
+            check(changelog[installed]?.isNotBlank() == true) { "Missing release notes for $installed" }
+            checkNotNull(targetContext.packageManager.getApplicationIcon(targetContext.packageName))
             if (!navigationOnly) {
             val today = java.time.LocalDate.of(2026, 12, 5)
             val history = listOf("2026-11-28", "2026-11-29", "2026-12-05", "2026-12-06")

@@ -182,11 +182,19 @@ impl SpotlightTarget {
 
 /// Loads a cached Windows Explorer shell thumbnail (`IShellItemImageFactory`) into an `egui::ColorImage`.
 pub fn load_shell_thumbnail(path: &Path, max_w: i32, max_h: i32) -> Option<egui::ColorImage> {
+    load_shell_image(path, max_w.max(32), max_h.max(32), false)
+}
+
+pub(super) fn load_shell_icon(path: &Path) -> Option<egui::ColorImage> {
+    load_shell_image(path, 32, 32, true)
+}
+
+fn load_shell_image(path: &Path, width: i32, height: i32, icon_only: bool) -> Option<egui::ColorImage> {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
-        SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
+        SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
     };
     use windows::core::HSTRING;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -208,13 +216,14 @@ pub fn load_shell_thumbnail(path: &Path, max_w: i32, max_h: i32) -> Option<egui:
 
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(&hpath, None) }.ok()?;
-    let size = SIZE {
-        cx: max_w.max(32),
-        cy: max_h.max(32),
+    let size = SIZE { cx: width, cy: height };
+    let hbmp_wrap = if icon_only {
+        unsafe { factory.GetImage(size, SIIGBF_ICONONLY) }.ok()?
+    } else {
+        unsafe { factory.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK) }
+            .or_else(|_| unsafe { factory.GetImage(size, SIIGBF_RESIZETOFIT) })
+            .ok()?
     };
-    let hbmp_wrap = unsafe { factory.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK) }
-        .or_else(|_| unsafe { factory.GetImage(size, SIIGBF_RESIZETOFIT) })
-        .ok()?;
 
     let hbmp = hbmp_wrap.0 as windows_sys::Win32::Graphics::Gdi::HBITMAP;
     if hbmp.is_null() {

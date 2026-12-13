@@ -391,7 +391,7 @@ impl PerformanceView {
             }
             if self.health_request.is_some() {
                 ui.spinner();
-                ui.label("Reading Windows drive counters...");
+                ui.label("Waiting for Windows approval or drive results...");
             }
         });
         if let Some(result) = &self.disk_health {
@@ -407,6 +407,9 @@ impl PerformanceView {
                             _ => ("Health unavailable", text_muted()),
                         };
                         ui.colored_label(color, format!("{} · {label}", disk.media));
+                        if let Some(reason) = &disk.diagnostic {
+                            ui.weak(reason);
+                        }
                         ui.horizontal_wrapped(|ui| {
                             metric(ui, "Temperature", &counter(disk.temperature, " °C"));
                             metric(ui, "Wear used", &counter(disk.wear, "%"));

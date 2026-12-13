@@ -42,6 +42,13 @@ fn normalize_scan_target(raw: &Path) -> Option<PathBuf> {
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--check-drive-health") {
+        if let Some(port) = args.get(2).and_then(|arg| arg.parse::<u16>().ok()) {
+            let _ = scanner::hardware_health::send_health_report(port);
+        }
+        return Ok(());
+    }
+
     if args.iter().any(|a| a == "--mcp") {
         mcp::run_stdio_server();
         return Ok(());

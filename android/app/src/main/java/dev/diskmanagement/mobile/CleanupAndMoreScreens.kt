@@ -5,6 +5,10 @@ package dev.diskmanagement.mobile
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -452,6 +456,19 @@ internal fun MoreScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, app.packageName) {
+                                    value = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            context.packageManager.getApplicationIcon(app.packageName)
+                                                .toBitmap(64, 64).asImageBitmap()
+                                        }.getOrNull()
+                                    }
+                                }
+                                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                    icon?.let { Image(it, contentDescription = null, modifier = Modifier.size(30.dp)) }
+                                        ?: Text(app.name.take(1), color = c.muted, fontWeight = FontWeight.SemiBold)
+                                }
+                                Spacer(Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(app.name, color = c.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("${app.packageName} · APK ${fmtBytes(app.apkBytes)}", color = c.dim, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -748,7 +765,15 @@ internal fun MoreScreen(
     }
 
     if (showChangelog) {
+        val notes by produceState<Map<String, String>>(emptyMap(), context) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.assets.open("CHANGELOG.md").bufferedReader().use { parseReleaseNotes(it.readText()) }
+                }.getOrDefault(emptyMap())
+            }
+        }
         var ver by remember(installedVersion) { mutableStateOf(installedVersion) }
+        var chooseVersion by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showChangelog = false },
             containerColor = c.surface,
@@ -757,29 +782,23 @@ internal fun MoreScreen(
             title = { Text("Release Changelog") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (listOf(installedVersion, "v0.4.12", "v0.4.4", "v0.4.3", "v0.4.2", "v0.4.1", "v0.4.0", "v0.3.2", "v0.3.1").distinct()).forEach { v ->
-                            PillChip(v, selected = ver == v, onClick = { ver = v })
+                    Box {
+                        OutlinedButton(onClick = { chooseVersion = true }) { Text(ver) }
+                        DropdownMenu(expanded = chooseVersion, onDismissRequest = { chooseVersion = false }) {
+                            (listOf(installedVersion) + notes.keys).distinct().forEach { version ->
+                                DropdownMenuItem(
+                                    text = { Text(version) },
+                                    onClick = { ver = version; chooseVersion = false }
+                                )
+                            }
                         }
                     }
-                    when (ver) {
-                        "v0.4.12" -> Text("Overview now shows storage headroom, RAM pressure, battery status and device thermal status.", fontSize = 12.sp)
-                        "v0.4.4" -> Text("Settings and update status show the installed APK version.", fontSize = 12.sp)
-                        "v0.4.3" -> Text("Browse file types and matching files on a full screen with a persistent search and Back action.", fontSize = 12.sp)
-                        "v0.4.2" -> Text("Long-press a file or folder in Disk Usage to select it. Tap other items to add them.", fontSize = 12.sp)
-                        "v0.4.1", "v0.4.0" -> Text(
-                            "• CorpseFinder: detect orphaned Android/media leftovers from uninstalled apps\n• Back to folder restores the original List or Treemap in the current storage scope\n• Types opens all matching files in the current folder and its subfolders\n• Preview and restore items from App Trash and accessible Android System Trash\n• Filter file types from Overview and open matching files\n• Create and extract ZIP files with optional AES-256 passwords\n• Select multiple items in Disk Usage and confirm batch deletion\n• Broken media header & 0-byte cleanup detector\n• Secure File Shredder & Wi-Fi LAN Offload (Phone -> PC with SHA-256 check)",
-                            fontSize = 12.sp
+                    key(ver) {
+                        Text(
+                            notes[ver] ?: "Release notes are unavailable for $ver.",
+                            modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                            fontSize = 13.sp
                         )
-                        "v0.3.2" -> Text(
-                            "• Media3 ExoPlayer in Spotlight (MKV/HEVC/MP4/OPUS/FLAC)\n• Native Rust JNI SHA-256 fast duplicate hashing\n• Daily Background Storage Watchdog (WorkManager) & notifications\n• Android 11+ safe 30-day MediaStore Trash option\n• Signed R8 release APK & direct in-app updater (web redirect fallback)",
-                            fontSize = 12.sp
-                        )
-                        "v0.3.1" -> Text(
-                            "• Full Android storage scan (All Files Access) + real-time %, files/s & ETA\n• Instant in-memory pruning after delete\n• Windows-matching adaptive launcher icon, Growth & Home Widget",
-                            fontSize = 12.sp
-                        )
-                        else -> Text("Release notes are unavailable for $ver.", fontSize = 12.sp)
                     }
                 }
             },
@@ -788,4 +807,15 @@ internal fun MoreScreen(
             }
         )
     }
+}
+
+
+internal fun parseReleaseNotes(markdown: String): Map<String, String> {
+    val headings = Regex("""(?m)^## \[([0-9][^\]]*)\].*""").findAll(markdown).toList()
+    return headings.mapIndexed { index, heading ->
+        val end = headings.getOrNull(index + 1)?.range?.first ?: markdown.length
+        val notes = markdown.substring(heading.range.last + 1, end).trim()
+            .lineSequence().joinToString("\n") { it.removePrefix("### ").replaceFirst(Regex("^[-*] "), "• ") }
+        "v${heading.groupValues[1]}" to notes
+    }.toMap()
 }

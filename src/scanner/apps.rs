@@ -324,7 +324,14 @@ pub fn scan_installed_apps() -> Vec<InstalledApp> {
                 classify_app_safety(&name, &publisher, install_location.as_deref())
                     .map(str::to_string);
 
+            let icon_path = display_icon.rsplit_once(',')
+                .filter(|(_, index)| index.trim().parse::<i32>().is_ok())
+                .map_or(display_icon.as_str(), |(path, _)| path)
+                .trim().trim_matches('"');
+            let icon_path = PathBuf::from(icon_path);
+            let icon_path = icon_path.is_absolute().then_some(icon_path);
             apps.push(InstalledApp {
+                icon_path,
                 name,
                 publisher,
                 version,

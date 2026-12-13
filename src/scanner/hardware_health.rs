@@ -1,15 +1,19 @@
 use serde::Deserialize;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::windows::ffi::OsStrExt;
+use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_NOASYNC};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct DiskHealth {
     pub name: String,
     pub media: String,
     pub status: String,
+    pub diagnostic: Option<String>,
     pub temperature: Option<u64>,
     pub wear: Option<u64>,
     pub hours: Option<u64>,
@@ -17,7 +21,7 @@ pub struct DiskHealth {
     pub write_errors: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct HealthReport {
     pub disks: Vec<DiskHealth>,
@@ -26,19 +30,84 @@ pub struct HealthReport {
 }
 
 pub fn read_health() -> io::Result<HealthReport> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let exe: Vec<u16> = std::env::current_exe()?.as_os_str().encode_wide().chain(Some(0)).collect();
+    let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
+    let args: Vec<u16> = format!("--check-drive-health {}", listener.local_addr()?.port())
+        .encode_utf16().chain(Some(0)).collect();
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: verb.as_ptr(),
+        lpFile: exe.as_ptr(),
+        lpParameters: args.as_ptr(),
+        nShow: 0,
+        ..Default::default()
+    };
+    if unsafe { ShellExecuteExW(&mut launch) } == 0 {
+        let error = io::Error::last_os_error();
+        return Err(if error.raw_os_error() == Some(1223) {
+            io::Error::other("Administrator approval was cancelled. Click Check drives to try again.")
+        } else {
+            error
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        match listener.accept() {
+            Ok((client, _)) => {
+                client.set_read_timeout(Some(Duration::from_secs(20)))?;
+                let mut bytes = Vec::new();
+                client.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+                if bytes.len() > 1024 * 1024 {
+                    return Err(io::Error::other("Drive health response was too large."));
+                }
+                let result: Result<HealthReport, String> = serde_json::from_slice(&bytes)?;
+                return result.map_err(io::Error::other);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Administrator drive check did not respond."));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub fn send_health_report(port: u16) -> io::Result<()> {
+    let mut client = TcpStream::connect_timeout(
+        &(Ipv4Addr::LOCALHOST, port).into(),
+        Duration::from_secs(2),
+    )?;
+    client.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let response = query_health().map_err(|error| error.to_string());
+    client.write_all(&serde_json::to_vec(&response)?)
+}
+
+fn query_health() -> io::Result<HealthReport> {
     // CIM only. Counters can be missing on USB bridges, RAID and some drivers.
     let script = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $rows = @(Get-PhysicalDisk | ForEach-Object {
     $counter = $null
-    try { $counter = $_ | Get-StorageReliabilityCounter -ErrorAction Stop } catch {}
+    $diagnostic = $null
+    try { $counter = $_ | Get-StorageReliabilityCounter -ErrorAction Stop }
+    catch {
+        $diagnostic = if ($_.FullyQualifiedErrorId -like 'MI RESULT 2,*') {
+            'Windows denied access to detailed counters.'
+        } else { 'This drive did not return detailed counters.' }
+    }
     $temp = $null
     if ($counter.Temperature -gt 0) { $temp = $counter.Temperature }
     [pscustomobject]@{
         Name = [string]$_.FriendlyName;
         Media = [string]$_.MediaType;
         Status = [string]$_.HealthStatus;
+        Diagnostic = $diagnostic;
         Temperature = $temp;
         Wear = $counter.Wear;
         Hours = $counter.PowerOnHours;

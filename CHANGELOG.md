@@ -4,6 +4,12 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.4.13] - 2026-12-13
+
+- Windows asks for administrator approval each time you check drive health. The main app stays at its original privilege level, and failed drive counters show their reason.
+- Windows and Android show application icons in Installed Apps when available.
+- Android includes the repository changelog with the installed version selected by default.
+
 ## [0.4.12] - 2026-12-13
 
 - Windows Hardware Monitor checks physical drive status, temperature, wear, power-on time, and uncorrected errors when the driver reports them. The Health tab also shows live CPU, RAM, GPU load, and supported GPU temperatures, plus the latest available Windows memory diagnostic and recent display driver recovery event.
