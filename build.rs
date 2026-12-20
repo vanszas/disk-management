@@ -41,7 +41,11 @@ fn main() {
     let res_path = out_dir.join("app_icon.res");
 
     let status = Command::new(rc_exe)
-        .args(["/nologo", "/fo"])
+        .args(["/nologo", "/d"])
+        .arg(format!("APP_VERSION={},0", env!("CARGO_PKG_VERSION").replace('.', ",")))
+        .arg("/d")
+        .arg(format!("APP_VERSION_TEXT=\"{}\"", env!("CARGO_PKG_VERSION")))
+        .arg("/fo")
         .arg(&res_path)
         .arg(&rc_file)
         .status();

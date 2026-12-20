@@ -1,7 +1,9 @@
 use crate::actions::{
-    open_in_explorer, spawn_end_process, spawn_focus_reclaim, spawn_ram_refresh, spawn_trim_ram,
+    open_in_explorer, spawn_end_process, spawn_focus_reclaim_with_profile, spawn_ram_refresh,
+    spawn_trim_ram,
 };
 use crate::models::{format_bytes, RamSnapshot, ScanMessage};
+use crate::scanner::focus_profiles::{self, FocusProfile};
 use crate::ui::theme::{
     BtnStyle, accent, animated_focus_row, bg_elevated, card_frame, row_btn, row_even, row_odd,
     status_badge, status_crit, status_dot, status_safe, status_warn, table_cell,
@@ -28,6 +30,7 @@ pub struct RamViewState {
     pub sort_desc: bool,
     pub pending_kill: Option<u32>,
     pub confirm_focus_mode: bool,
+    pub focus_profile: FocusProfile,
     pub last_refresh: Instant,
 }
 
@@ -41,31 +44,10 @@ impl Default for RamViewState {
             sort_desc: true,
             pending_kill: None,
             confirm_focus_mode: false,
+            focus_profile: FocusProfile::Standard,
             last_refresh: Instant::now(),
         }
     }
-}
-
-fn is_focus_reclaim_candidate(name: &str) -> bool {
-    let n = name.to_lowercase();
-    matches!(
-        n.as_str(),
-        "steam.exe"
-            | "steamwebhelper.exe"
-            | "epicgameslauncher.exe"
-            | "epicwebhelper.exe"
-            | "riotclientservices.exe"
-            | "riotclientux.exe"
-            | "discord.exe"
-            | "spotify.exe"
-            | "whatsapp.root.exe"
-            | "whatsapp.exe"
-            | "teams.exe"
-            | "ms-teams.exe"
-            | "robloxplayerbeta.exe"
-            | "onedrive.exe"
-            | "copilotapp.exe"
-    )
 }
 
 struct DisplayRow {
@@ -211,13 +193,9 @@ pub fn render_ram_view(
     ui.add_space(8.0);
 
     // Toolbar
-    let focus_targets: Vec<(u32, String, u64)> = snapshot
-        .processes
-        .iter()
-        .filter(|p| p.protected_reason.is_none() && is_focus_reclaim_candidate(&p.name))
-        .map(|p| (p.pid, p.name.clone(), p.working_set_bytes))
-        .collect();
+    let focus_targets = focus_profiles::collect_targets(snapshot, state.focus_profile);
     let focus_bytes: u64 = focus_targets.iter().map(|t| t.2).sum();
+    let can_run_focus = !focus_targets.is_empty() || state.focus_profile == FocusProfile::AiLocal;
 
     ui.horizontal_wrapped(|ui| {
         ui.add(
@@ -236,34 +214,51 @@ pub fn render_ram_view(
             spawn_trim_ram(action_tx.clone(), ui.ctx().clone());
         }
 
-        if !focus_targets.is_empty() {
-            if !state.confirm_focus_mode {
-                if toolbar_btn(
-                    ui,
-                    &format!("Focus Mode (-{})", format_bytes(focus_bytes)),
-                    BtnStyle::Accent,
-                    !action_busy,
-                )
-                .on_hover_text(
-                    "Close non-critical background apps (Steam, Discord, Spotify, Riot, WhatsApp, etc.) to reclaim RAM.",
-                )
+        for profile in FocusProfile::ALL {
+            if ui
+                .selectable_label(state.focus_profile == profile, profile.label())
+                .on_hover_text(profile.description())
                 .clicked()
+            {
+                state.focus_profile = profile;
+                state.confirm_focus_mode = false;
+            }
+        }
+
+        if can_run_focus {
+            if !state.confirm_focus_mode {
+                let btn_label = if focus_bytes > 0 {
+                    format!("{} (-{})", state.focus_profile.short_label(), format_bytes(focus_bytes))
+                } else {
+                    format!("{} (Trim)", state.focus_profile.short_label())
+                };
+                if toolbar_btn(ui, &btn_label, BtnStyle::Accent, !action_busy)
+                    .on_hover_text(state.focus_profile.description())
+                    .clicked()
                 {
                     state.confirm_focus_mode = true;
                 }
             } else {
-                if toolbar_btn(
-                    ui,
-                    &format!("Confirm Close ({} procs)", focus_targets.len()),
-                    BtnStyle::Danger,
-                    !action_busy,
-                )
-                .clicked()
-                {
+                let confirm_label = if focus_targets.is_empty() {
+                    "Confirm Trim".to_string()
+                } else if state.focus_profile.trims_working_sets() {
+                    format!("Confirm AI ({} + Trim)", focus_targets.len())
+                } else {
+                    format!("Confirm Close ({} procs)", focus_targets.len())
+                };
+                if toolbar_btn(ui, &confirm_label, BtnStyle::Danger, !action_busy).clicked() {
                     let targets: Vec<(u32, String)> =
                         focus_targets.into_iter().map(|(pid, n, _)| (pid, n)).collect();
-                    *on_action_started = Some("Focus Mode: closing background apps...".to_string());
-                    spawn_focus_reclaim(targets, action_tx.clone(), ui.ctx().clone());
+                    *on_action_started = Some(format!(
+                        "{}: optimizing RAM/VRAM...",
+                        state.focus_profile.label()
+                    ));
+                    spawn_focus_reclaim_with_profile(
+                        state.focus_profile,
+                        targets,
+                        action_tx.clone(),
+                        ui.ctx().clone(),
+                    );
                     state.confirm_focus_mode = false;
                 }
                 if toolbar_btn(ui, "Cancel", BtnStyle::Ghost, true).clicked() {

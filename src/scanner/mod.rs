@@ -1,9 +1,12 @@
 pub(crate) mod hardware_health;
+pub(crate) mod smart;
 pub mod advanced;
+pub mod build_cache;
 pub mod apps;
 pub mod drives;
 pub mod duplicates;
 pub mod files;
+pub mod focus_profiles;
 pub mod gpu;
 pub mod growth;
 pub mod junk;

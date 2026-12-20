@@ -199,14 +199,26 @@ class StorageSmoke : Instrumentation() {
                 }
             }
         }
-        node("Hardware Monitor")
+        node("Hardware Health")
+        node("Game Mode")
+        node("Safe Clean")
+        node("Widget settings")
+        node("CPU")
         node("Storage")
-        node("RAM")
+        node("Memory")
         node("Battery")
-        node("Device thermal status")
+        node("Thermal")
         node("Severe")
         click("Refresh")
         check(refreshed.get())
+        click("Game Mode")
+        node("Game Center")
+        node("Safe mode")
+        click("Back")
+        click("Safe Clean")
+        node("Review cleanup")
+        click("Back")
+        node("Hardware Health")
 
     }
 

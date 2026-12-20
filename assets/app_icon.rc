@@ -1,1 +1,21 @@
 1 ICON "app_icon.ico"
+1 VERSIONINFO
+ FILEVERSION APP_VERSION
+ PRODUCTVERSION APP_VERSION
+ FILEOS 0x40004
+ FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "ProductName", "DiskManagement\0"
+   VALUE "ProductVersion", APP_VERSION_TEXT
+   VALUE "FileVersion", APP_VERSION_TEXT
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

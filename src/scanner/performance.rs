@@ -35,6 +35,7 @@ pub struct Adapter {
     pub shared: Option<u64>,
     pub load: Option<f64>,
     pub temperature_c: Option<u32>,
+    pub sensors: NvidiaSensors,
     pub processes: Vec<GpuProcess>,
 }
 
@@ -430,8 +431,12 @@ mod tests {
     fn io_counter_aggregation_filters_virtual_nics_and_non_finite_values() {
         assert!(is_virtual_net_interface("Software Loopback Interface 1"));
         assert!(is_virtual_net_interface("Microsoft ISATAP Adapter"));
-        assert!(is_virtual_net_interface("Teredo Tunneling Pseudo-Interface"));
-        assert!(!is_virtual_net_interface("Realtek PCIe GbE Family Controller"));
+        assert!(is_virtual_net_interface(
+            "Teredo Tunneling Pseudo-Interface"
+        ));
+        assert!(!is_virtual_net_interface(
+            "Realtek PCIe GbE Family Controller"
+        ));
 
         let net = vec![
             ("Software Loopback Interface 1".to_string(), 999_999.0),
@@ -688,7 +693,17 @@ struct VendorFallback {
     data: Vec<VendorGpu>,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct NvidiaSensors {
+    pub watts: Option<f64>,
+    pub fan: Option<f64>,
+    pub graphics_mhz: Option<f64>,
+    pub memory_mhz: Option<f64>,
+    pub thermal_slowdown: Option<bool>,
+}
+
 struct VendorGpu {
+    sensors: NvidiaSensors,
     name: String,
     load: Option<f64>,
     used: Option<u64>,
@@ -747,6 +762,7 @@ impl VendorFallback {
                     adapter.dedicated_capacity = gpu.total.or(adapter.dedicated_capacity);
                 }
                 adapter.temperature_c = gpu.temperature;
+                adapter.sensors = gpu.sensors.clone();
             }
         }
     }
@@ -754,28 +770,40 @@ impl VendorFallback {
 
 fn vendor_gpus() -> Vec<VendorGpu> {
     use std::os::windows::process::CommandExt;
-    let Ok(output) = std::process::Command::new("nvidia-smi")
-        .creation_flags(0x08000000)
-        .args([
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    else {
-        return Vec::new();
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return vec![];
     };
-    if !output.status.success() {
-        return Vec::new();
-    }
+    let exe = std::path::PathBuf::from(root).join(r"System32\nvidia-smi.exe");
+    let query = |fields: &str| {
+        std::process::Command::new(&exe)
+            .creation_flags(0x08000000)
+            .args([fields, "--format=csv,noheader,nounits"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    };
+    let Some(output) = query("--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed,clocks.gr,clocks.mem,clocks_event_reasons.hw_thermal_slowdown")
+        .or_else(|| query("--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu")) else { return vec![]; };
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
-            let [name, load, used, total, temperature] = fields.as_slice() else {
+            let [name, load, used, total, temperature, extra @ ..] = fields.as_slice() else {
                 return None;
             };
             let mib = |value: &str| value.parse::<u64>().ok().map(|n| n.saturating_mul(1 << 20));
             Some(VendorGpu {
+                sensors: NvidiaSensors {
+                    watts: extra.first().and_then(|v| v.parse().ok()),
+                    fan: extra.get(1).and_then(|v| v.parse().ok()),
+                    graphics_mhz: extra.get(2).and_then(|v| v.parse().ok()),
+                    memory_mhz: extra.get(3).and_then(|v| v.parse().ok()),
+                    thermal_slowdown: match extra.get(4).copied() {
+                        Some("Active") => Some(true),
+                        Some("Not Active") => Some(false),
+                        _ => None,
+                    },
+                },
                 name: name.to_string(),
                 load: load.parse().ok(),
                 used: mib(used),

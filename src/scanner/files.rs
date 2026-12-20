@@ -519,6 +519,9 @@ where
     );
     temporary_files.sort_unstable_by_key(|file| Reverse(file.size_bytes));
     temporary_files.truncate(50);
+    if !cancel.load(Ordering::Relaxed) {
+        super::build_cache::discover(&mut result.dev_bloat, dev_bloat_map.keys(), root);
+    }
     result.temporary_files = temporary_files;
     result.excluded_entries = ctx.excluded.load(Ordering::Relaxed);
     result
@@ -530,6 +533,7 @@ fn find_dev_bloat_ancestor(path: &Path) -> Option<(PathBuf, &'static str)> {
             let kind = match fname {
                 "node_modules" => Some("Node.js dependencies"),
                 "target" => Some("Rust build artifacts"),
+                ".next" => Some("Next.js build cache"),
                 ".venv" | "venv" => Some("Python virtualenv"),
                 "DerivedDataCache" => Some("Unreal Engine DDC"),
                 _ => None,
@@ -712,6 +716,9 @@ where
     );
     temporary_files.sort_unstable_by_key(|file| Reverse(file.size_bytes));
     temporary_files.truncate(50);
+    if !cancel.load(Ordering::Relaxed) {
+        super::build_cache::discover(&mut result.dev_bloat, dev_bloat_map.keys(), root);
+    }
     result.temporary_files = temporary_files;
     result.excluded_entries = excluded_entries;
     result

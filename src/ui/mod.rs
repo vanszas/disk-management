@@ -191,6 +191,10 @@ struct VisualAudit {
 }
 
 impl DiskApp {
+    pub(crate) fn open_cleanup_review(&mut self) {
+        self.active_tab = Tab::Junk;
+    }
+
     pub(crate) fn open_monitor_report(&mut self) {
         self.selected_drive = format!("{}:\\", crate::storage::preferences().monitor.drive);
         self.folder_scope = None;
@@ -1703,6 +1707,7 @@ impl eframe::App for DiskApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if !self.scanning && crate::tray::report_requested() { self.open_monitor_report(); }
+        if !self.scanning && crate::tray::cleanup_requested() { self.open_cleanup_review(); }
         if let Some(dir) = crate::tray::scan_requested() {
             let ctx = ui.ctx().clone();
             self.open_scan_path(&ctx, dir);
@@ -2169,6 +2174,7 @@ impl DiskApp {
                             }
                         }
                         overview_scroll.show(ui, |ui| {
+                        self.performance.overview_health(ui);
                         let telemetry = self.performance.overview_telemetry();
                         let old_drive = self.selected_drive.clone();
                         let scan_lbl = self.scan_label();
@@ -2616,7 +2622,9 @@ mod layout_tests {
             output
         };
         let find = |output: &egui::FullOutput, text| {
-            output.shapes.iter().find_map(|s| text_position(&s.shape, text))
+            output.shapes.iter().find_map(|s| {
+                text_position(&s.shape, text).filter(|pos| s.clip_rect.contains(*pos))
+            })
         };
         let click = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -2637,7 +2645,25 @@ mod layout_tests {
         let picker = find(&dialog, &picker_label).unwrap();
         frame(vec![egui::Event::PointerMoved(picker), click(picker, true)]);
         frame(vec![click(picker, false)]);
-        let popup = frame(vec![]);
+        let mut popup = frame(vec![]);
+        // New releases push the historical fixture below the visible menu.
+        for _ in 0..32 {
+            if find(&popup, "0.4.10 - 2026").is_some() {
+                break;
+            }
+            let row = find(&popup, &initial_version).unwrap_or(picker);
+            frame(vec![egui::Event::PointerMoved(row + egui::vec2(0.0, 50.0))]);
+            frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -80.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            for _ in 0..30 {
+                popup = frame(vec![]);
+            }
+        }
         let older = find(&popup, "0.4.10 - 2026").unwrap_or_else(|| {
             let texts: Vec<_> = popup.shapes.iter().filter_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) => Some(text.galley.text()),

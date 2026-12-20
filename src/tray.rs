@@ -29,6 +29,7 @@ pub struct Settings {
     pub disk_alert: bool,
     #[serde(default = "default_true")]
     pub bloat_alert: bool,
+    pub hardware_alert: bool,
     pub drive: String,
 }
 impl Settings {
@@ -55,6 +56,7 @@ impl Default for Settings {
             ram_alert: true,
             disk_alert: true,
             bloat_alert: true,
+            hardware_alert: false,
             drive: std::env::var("SystemDrive")
                 .unwrap_or_else(|_| "C:".into())
                 .trim_end_matches(':')
@@ -69,6 +71,7 @@ const RELOAD: u32 = WM_APP + 3;
 const TASKBAR_READY: u32 = WM_APP + 4;
 const QUIT: u32 = WM_APP + 5;
 const REPAIR_ICON: u32 = WM_APP + 6;
+const HARDWARE_READY: u32 = WM_APP + 7;
 const SAMPLE_TIMER: usize = 1;
 const ICON_RETRY_TIMER: usize = 2;
 pub const POPUP_TITLE: &str = "DiskManagement Quick Monitor";
@@ -208,6 +211,9 @@ struct Samples {
     disk_time: i64,
     free: Option<u64>,
     bg_time: i64,
+    hardware_time: i64,
+    hardware_rx: Option<std::sync::mpsc::Receiver<crate::scanner::hardware_health::HealthReport>>,
+    last_warning: Option<String>,
     bg_rx: Option<std::sync::mpsc::Receiver<BgTickResult>>,
 }
 impl Samples {
@@ -227,11 +233,57 @@ impl Samples {
         self.peak = self.peak.max(pct);
         pct >= 90 && now - *self.high_since.get_or_insert(now) >= 300
     }
+    fn update_hardware(&mut self, p: &storage::Preferences, n: &mut NOTIFYICONDATAW) {
+        let m = &p.monitor;
+        if let Some(rx) = &self.hardware_rx {
+            match rx.try_recv() {
+                Ok(report) => {
+                    let message = report.warning();
+                    fill(
+                        &mut n.szTip,
+                        &format!("DiskManagement\n{}", report.tooltip()),
+                    );
+                    ensure_icon(n);
+                    self.hardware_rx = None;
+                    if m.hardware_alert && message != self.last_warning {
+                        if message
+                            .as_deref()
+                            .is_none_or(|body| show(n, "Hardware Monitor", body))
+                        {
+                            self.last_warning = message;
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.hardware_rx = None;
+                    fill(&mut n.szTip, "DiskManagement · Drive sensors unavailable");
+                    ensure_icon(n);
+                }
+                Err(_) => {}
+            }
+        }
+    }
     fn tick(&mut self, p: &storage::Preferences, h: &mut History, n: &mut NOTIFYICONDATAW) {
         let m = &p.monitor;
         let now = Local::now();
         let stamp = now.timestamp();
         let day = now.date_naive();
+        self.update_hardware(p, n);
+        if self.hardware_rx.is_none() && !(0..300).contains(&(stamp - self.hardware_time)) {
+            self.hardware_time = stamp;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.hardware_rx = Some(rx);
+            let owner = n.hWnd as usize;
+            std::thread::spawn(move || {
+                if let Ok(report) = crate::scanner::hardware_health::query_health() {
+                    let _ = tx.send(report);
+                }
+                drop(tx);
+                unsafe {
+                    PostMessageW(owner as HWND, HARDWARE_READY, 0, 0);
+                }
+            });
+        }
         if let Some(rx) = &self.bg_rx {
             match rx.try_recv() {
                 Ok(res) => {
@@ -272,8 +324,7 @@ impl Samples {
                                 "Daily cleanup",
                                 &format!(
                                     "Deleted {} old files across {} selected locations.",
-                                    report.deleted_items,
-                                    report.cleaned_targets
+                                    report.deleted_items, report.cleaned_targets
                                 ),
                             );
                         }
@@ -413,6 +464,28 @@ fn open(report: bool) -> io::Result<()> {
 }
 pub fn open_app(report: bool) -> io::Result<()> {
     open(report)
+}
+
+pub fn open_cleanup() -> io::Result<()> {
+    let h = unsafe { FindWindowW(null(), windows_sys::w!("DiskManagement")) };
+    if h.is_null() {
+        Command::new(std::env::current_exe()?).arg("--cleanup-review").spawn()?;
+    } else {
+        unsafe {
+            if SetPropW(h, windows_sys::w!("DiskManagement.OpenCleanup"), 1usize as HANDLE) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
+            SetForegroundWindow(h);
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, null(), 0);
+        }
+    }
+    Ok(())
+}
+
+pub fn cleanup_requested() -> bool {
+    let Some(h) = own_main_window() else { return false; };
+    unsafe { !RemovePropW(h, windows_sys::w!("DiskManagement.OpenCleanup")).is_null() }
 }
 pub fn compute_popup_position(
     anchor_px: (i32, i32),
@@ -570,7 +643,9 @@ pub fn scan_requested() -> Option<std::path::PathBuf> {
 }
 pub fn last_cleanup_epoch() -> Option<i64> {
     let bytes = fs::read(storage::data_dir().join("monitor-history.json")).ok()?;
-    serde_json::from_slice::<History>(&bytes).ok()?.watchdog_last_run
+    serde_json::from_slice::<History>(&bytes)
+        .ok()?
+        .watchdog_last_run
 }
 
 pub fn reload() {
@@ -735,6 +810,7 @@ pub fn run() -> io::Result<()> {
                     break;
                 }
                 TASKBAR_READY | REPAIR_ICON => ensure_icon(&mut n),
+                HARDWARE_READY if now >= paused_until => samples.update_hardware(&prefs, &mut n),
                 WM_TIMER if msg.wParam == ICON_RETRY_TIMER => ensure_icon(&mut n),
                 WM_TIMER if msg.wParam == SAMPLE_TIMER => {
                     ensure_icon(&mut n);

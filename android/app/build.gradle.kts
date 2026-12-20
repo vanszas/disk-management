@@ -12,8 +12,8 @@ android {
         applicationId = "dev.diskmanagement.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.4.16"
+        versionCode = 14
+        versionName = "0.5.0"
         providers.gradleProperty("diskManagementAbi").orNull?.let { ndk.abiFilters.add(it) }
         testInstrumentationRunner = "dev.diskmanagement.mobile.StorageSmoke"
     }
@@ -49,6 +49,8 @@ android {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     implementation("net.lingala.zip4j:zip4j:2.11.5")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3:1.4.0")

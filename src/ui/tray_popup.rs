@@ -1,3 +1,5 @@
+mod drive_cards;
+
 use crate::models::{DriveInfo, ProcessRamInfo, RamSnapshot, format_bytes};
 use crate::scanner::drives::list_drives;
 use crate::scanner::growth::{GrowthPoint, GrowthTimeframe, aggregate_series, load_series};
@@ -15,9 +17,9 @@ use chrono::{Days, Local};
 use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet;
@@ -87,6 +89,12 @@ impl PopupDiskFilter {
 
 pub struct TrayPopupApp {
     sample: Sample,
+    health: Option<crate::scanner::hardware_health::HealthReport>,
+    drive_rx: Option<Receiver<Result<crate::scanner::hardware_health::HealthReport, String>>>,
+    drive_error: Option<String>,
+    action_error: Option<String>,
+    drive_at: Option<Instant>,
+    reduced_monitoring: Arc<AtomicBool>,
     sample_rx: Option<Receiver<Sample>>,
     stop: Arc<AtomicBool>,
     drives: Vec<DriveInfo>,
@@ -105,6 +113,7 @@ pub struct TrayPopupApp {
     ram_trim_rx: Option<Receiver<RamTrimResult>>,
     ram_trim_busy: bool,
     ram_trim_status: Option<(String, bool, Instant)>,
+    focus_ai_confirm: bool,
     ollama_models: Vec<OllamaLoadedModel>,
     ollama_poll_rx: Option<Receiver<Option<Vec<OllamaLoadedModel>>>>,
     ollama_last_poll: Option<Instant>,
@@ -134,11 +143,13 @@ impl TrayPopupApp {
             .or_else(|| drives.first())
             .map(|d| d.letter.clone())
             .unwrap_or_else(|| "C".into());
-        let growth_series = load_series(&PathBuf::from(format!("{selected_drive}:\\")), true)
-            .unwrap_or_default();
+        let growth_series =
+            load_series(&PathBuf::from(format!("{selected_drive}:\\")), true).unwrap_or_default();
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let reduced_monitoring = Arc::new(AtomicBool::new(false));
+        let reduced_bg = Arc::clone(&reduced_monitoring);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut sampler = Sampler::new();
@@ -148,17 +159,26 @@ impl TrayPopupApp {
                 if tx.send(sampler.collect()).is_err() {
                     break;
                 }
-                for _ in 0..15 {
+                for tick in 0..150 {
                     if stop_bg.load(Ordering::Acquire) {
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(100));
+                    if !reduced_bg.load(Ordering::Relaxed) && tick >= 14 {
+                        break;
+                    }
                 }
             }
         });
 
         Self {
             sample: Sample::default(),
+            health: None,
+            drive_rx: None,
+            drive_error: None,
+            action_error: None,
+            drive_at: None,
+            reduced_monitoring,
             sample_rx: Some(rx),
             stop,
             drives,
@@ -177,6 +197,7 @@ impl TrayPopupApp {
             ram_trim_rx: None,
             ram_trim_busy: false,
             ram_trim_status: None,
+            focus_ai_confirm: false,
             ollama_models: Vec::new(),
             ollama_poll_rx: None,
             ollama_last_poll: None,
@@ -234,6 +255,7 @@ impl TrayPopupApp {
                 shared: Some(284 * MIB),
                 load: Some(22.0),
                 temperature_c: Some(52),
+                sensors: Default::default(),
                 processes: vec![
                     crate::scanner::performance::GpuProcess {
                         pid: 4120,
@@ -256,10 +278,26 @@ impl TrayPopupApp {
                 ],
             }],
             processes: vec![
-                Process { pid: 4120, name: "ollama.exe".into(), cpu: Some(22.4) },
-                Process { pid: 6340, name: "Code.exe".into(), cpu: Some(8.6) },
-                Process { pid: 9812, name: "chrome.exe".into(), cpu: Some(4.3) },
-                Process { pid: 1504, name: "dwm.exe".into(), cpu: Some(1.1) },
+                Process {
+                    pid: 4120,
+                    name: "ollama.exe".into(),
+                    cpu: Some(22.4),
+                },
+                Process {
+                    pid: 6340,
+                    name: "Code.exe".into(),
+                    cpu: Some(8.6),
+                },
+                Process {
+                    pid: 9812,
+                    name: "chrome.exe".into(),
+                    cpu: Some(4.3),
+                },
+                Process {
+                    pid: 1504,
+                    name: "dwm.exe".into(),
+                    cpu: Some(1.1),
+                },
             ],
             sampled_at: Some(Local::now()),
             ..Default::default()
@@ -299,14 +337,46 @@ impl TrayPopupApp {
             size_total: 9 * GIB,
         }];
         let growth_series = vec![
-            GrowthPoint { date: d(30), used_bytes: 578 * GIB, free_bytes: Some(352 * GIB) },
-            GrowthPoint { date: d(24), used_bytes: 583 * GIB, free_bytes: Some(347 * GIB) },
-            GrowthPoint { date: d(18), used_bytes: 590 * GIB, free_bytes: Some(340 * GIB) },
-            GrowthPoint { date: d(12), used_bytes: 586 * GIB, free_bytes: Some(344 * GIB) },
-            GrowthPoint { date: d(6), used_bytes: 599 * GIB, free_bytes: Some(331 * GIB) },
-            GrowthPoint { date: d(3), used_bytes: 604 * GIB, free_bytes: Some(326 * GIB) },
-            GrowthPoint { date: d(1), used_bytes: 608 * GIB, free_bytes: Some(322 * GIB) },
-            GrowthPoint { date: today, used_bytes: 612 * GIB, free_bytes: Some(318 * GIB) },
+            GrowthPoint {
+                date: d(30),
+                used_bytes: 578 * GIB,
+                free_bytes: Some(352 * GIB),
+            },
+            GrowthPoint {
+                date: d(24),
+                used_bytes: 583 * GIB,
+                free_bytes: Some(347 * GIB),
+            },
+            GrowthPoint {
+                date: d(18),
+                used_bytes: 590 * GIB,
+                free_bytes: Some(340 * GIB),
+            },
+            GrowthPoint {
+                date: d(12),
+                used_bytes: 586 * GIB,
+                free_bytes: Some(344 * GIB),
+            },
+            GrowthPoint {
+                date: d(6),
+                used_bytes: 599 * GIB,
+                free_bytes: Some(331 * GIB),
+            },
+            GrowthPoint {
+                date: d(3),
+                used_bytes: 604 * GIB,
+                free_bytes: Some(326 * GIB),
+            },
+            GrowthPoint {
+                date: d(1),
+                used_bytes: 608 * GIB,
+                free_bytes: Some(322 * GIB),
+            },
+            GrowthPoint {
+                date: today,
+                used_bytes: 612 * GIB,
+                free_bytes: Some(318 * GIB),
+            },
         ];
 
         let io_history: VecDeque<(u64, u64)> = (0..24u64)
@@ -319,6 +389,12 @@ impl TrayPopupApp {
 
         Self {
             sample,
+            health: Some(crate::scanner::hardware_health::demo_health()),
+            drive_rx: None,
+            drive_error: None,
+            action_error: None,
+            drive_at: None,
+            reduced_monitoring: Arc::new(AtomicBool::new(false)),
             sample_rx: None,
             stop: Arc::new(AtomicBool::new(true)),
             drives,
@@ -337,6 +413,7 @@ impl TrayPopupApp {
             ram_trim_rx: None,
             ram_trim_busy: false,
             ram_trim_status: None,
+            focus_ai_confirm: false,
             ollama_models,
             ollama_poll_rx: None,
             ollama_last_poll: Some(Instant::now()),
@@ -387,6 +464,40 @@ impl TrayPopupApp {
                 format!("Trimmed {count} · {}", format_bytes(freed))
             } else {
                 format!("Trimmed {count} procs")
+            };
+            let _ = tx.send((Ok(msg), Some(snap)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_focus_ai(&mut self, ctx: &egui::Context) {
+        if self.ram_trim_busy {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.ram_trim_rx = Some(rx);
+        self.ram_trim_busy = true;
+        self.focus_ai_confirm = false;
+        self.ram_trim_status = Some(("Focus AI optimizing...".into(), false, Instant::now()));
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let pre_snap = capture_ram_snapshot();
+            let profile = crate::scanner::focus_profiles::FocusProfile::AiLocal;
+            let targets: Vec<(u32, String)> =
+                crate::scanner::focus_profiles::collect_targets(&pre_snap, profile)
+                    .into_iter()
+                    .map(|(pid, name, _)| (pid, name))
+                    .collect();
+            let (stats, snap) = crate::scanner::focus_profiles::run_reclaim(profile, targets);
+            let msg = if stats.freed_bytes > 0 {
+                format!(
+                    "AI: closed {}, trim {} · {}",
+                    stats.closed,
+                    stats.trimmed,
+                    format_bytes(stats.freed_bytes)
+                )
+            } else {
+                format!("AI: closed {}, trim {}", stats.closed, stats.trimmed)
             };
             let _ = tx.send((Ok(msg), Some(snap)));
             ctx.request_repaint();
@@ -451,6 +562,40 @@ impl TrayPopupApp {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
+        let reduced = self.reduced_monitoring.load(Ordering::Relaxed);
+        if self.sample_rx.is_some()
+            && self.drive_rx.is_none()
+            && self
+                .drive_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(if reduced { 300 } else { 60 }))
+        {
+            self.drive_at = Some(Instant::now());
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.drive_rx = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::scanner::hardware_health::query_health().map_err(|e| e.to_string()));
+            });
+        }
+        if let Some(rx) = &self.drive_rx {
+            match rx.try_recv() {
+                Ok(Ok(report)) => {
+                    self.health = Some(report);
+                    self.drive_error = None;
+                    self.drive_rx = None;
+                }
+                Ok(Err(error)) => {
+                    self.health = None;
+                    self.drive_error = Some(error);
+                    self.drive_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.health = None;
+                    self.drive_error = Some("Drive sensor worker stopped unexpectedly".into());
+                    self.drive_rx = None;
+                }
+                Err(_) => {}
+            }
+        }
         if let Some(rx) = &self.sample_rx {
             while let Ok(s) = rx.try_recv() {
                 push_io_history(&mut self.io_history, &s);
@@ -514,7 +659,7 @@ impl TrayPopupApp {
             if self.ollama_poll_rx.is_none()
                 && self
                     .ollama_last_poll
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(if reduced { 30 } else { 4 }))
             {
                 self.spawn_ollama_poll(ctx);
             }
@@ -523,7 +668,7 @@ impl TrayPopupApp {
                     || (self.process_peek == Some(ProcessPeekKind::Ram)
                         && self
                             .ram_snap_at
-                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))))
+                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(if reduced { 15 } else { 2 }))))
             {
                 self.spawn_ram_snapshot(ctx);
             }
@@ -558,11 +703,7 @@ impl TrayPopupApp {
             if instant_anim {
                 target.clamp(0.0, 1.0)
             } else {
-                ctx.animate_value_with_time(
-                    base_id.with(id_tag),
-                    target.clamp(0.0, 1.0),
-                    0.20,
-                )
+                ctx.animate_value_with_time(base_id.with(id_tag), target.clamp(0.0, 1.0), 0.20)
             }
         };
 
@@ -659,10 +800,40 @@ impl TrayPopupApp {
                     .max_height(scroll_max_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let mut reduced = self.reduced_monitoring.load(Ordering::Relaxed);
+                            if ui.checkbox(&mut reduced, "Reduce widget monitoring").on_hover_text("Slows this popup's sampling only. Restored when disabled or closed; background monitor is unchanged.").changed() {
+                                self.reduced_monitoring.store(reduced, Ordering::Relaxed);
+                            }
+                            if toolbar_btn(ui, "Windows Game Mode", BtnStyle::Secondary, true).clicked() {
+                                ctx.open_url(egui::OpenUrl::same_tab("ms-settings:gaming-gamemode"));
+                            }
+                            if toolbar_btn(ui, "Safe Clean", BtnStyle::Secondary, true).on_hover_text("Open cleanup review; nothing is deleted automatically").clicked() {
+                                match crate::tray::open_cleanup() {
+                                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                                    Err(e) => self.action_error = Some(format!("Could not open cleanup review: {e}")),
+                                }
+                            }
+                        });
+                        if let Some(error) = &self.action_error { ui.colored_label(status_warn(), error); }
+                        ui.label(RichText::new("Widget-only setting · Windows Game Mode is managed separately").size(10.5).color(text_muted()));
+                        drive_cards::show(ui, self.health.as_ref(), &self.drives, self.drive_rx.is_some(), self.drive_error.as_deref());
+                        ui.add_space(8.0);
                         let body_w = ui.available_width();
                         let mini_donut_sz = (body_w * 0.135).clamp(44.0, 68.0);
                         let wide_donut_sz = (body_w * 0.12).clamp(42.0, 58.0);
 
+                        for gpu in &self.sample.adapters {
+                            let s=&gpu.sensors;
+                            if s.watts.is_some() || s.fan.is_some() || s.graphics_mhz.is_some() || s.thermal_slowdown==Some(true) {
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(w)=s.watts {ui.label(format!("GPU {w:.1} W"));}
+                                    if let Some(f)=s.fan {ui.label(format!("Fan {f:.0}%"));}
+                                    if let Some(c)=s.graphics_mhz {ui.label(format!("{c:.0} MHz"));}
+                                    if s.thermal_slowdown==Some(true) {ui.colored_label(ui.visuals().warn_fg_color,"Thermal slowdown");}
+                                });
+                            }
+                        }
                         // --- TELEMETRY ROW 1: CPU / GPU / TEMP DONUTS ---
                         let cpu_pct = self.sample.cpu.map(|v| v as f32);
                         let cpu_ratio = cpu_pct.map(|v| v / 100.0).unwrap_or(0.0);
@@ -939,6 +1110,49 @@ impl TrayPopupApp {
                             ui.add_space(8.0);
                             self.render_process_peek_drawer(ui, ctx, kind, adapter.as_ref());
                         }
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let label = if self.ram_trim_busy {
+                                "Optimizing..."
+                            } else if self.focus_ai_confirm {
+                                "Confirm Focus AI?"
+                            } else {
+                                "Focus for AI"
+                            };
+                            let style = if self.focus_ai_confirm {
+                                BtnStyle::Danger
+                            } else {
+                                BtnStyle::Accent
+                            };
+                            let resp = crate::ui::theme::toolbar_btn(
+                                ui,
+                                label,
+                                style,
+                                !self.ram_trim_busy,
+                            )
+                            .on_hover_text(
+                                crate::scanner::focus_profiles::FocusProfile::AiLocal.description(),
+                            );
+                            if resp.clicked() {
+                                if self.focus_ai_confirm {
+                                    self.spawn_focus_ai(ctx);
+                                } else {
+                                    self.focus_ai_confirm = true;
+                                }
+                            }
+                            if self.focus_ai_confirm
+                                && crate::ui::theme::toolbar_btn(
+                                    ui,
+                                    "Cancel",
+                                    BtnStyle::Ghost,
+                                    true,
+                                )
+                                .clicked()
+                            {
+                                self.focus_ai_confirm = false;
+                            }
+                        });
 
                         ui.add_space(8.0);
 
@@ -1476,7 +1690,8 @@ impl TrayPopupApp {
         // Paint subtle bottom-right diagonal resize grip on outer corner
         let r = frame_resp.response.rect;
         let p = ui.painter();
-        let grip_col = Color32::from_rgba_unmultiplied(accent().r(), accent().g(), accent().b(), 140);
+        let grip_col =
+            Color32::from_rgba_unmultiplied(accent().r(), accent().g(), accent().b(), 140);
         for d in [4.0f32, 8.0, 12.0] {
             p.line_segment(
                 [
@@ -1498,7 +1713,13 @@ impl TrayPopupApp {
             return;
         }
         const SHOTS: [(&str, PopupDiskFilter, Option<ProcessPeekKind>, f32, f32); 4] = [
-            ("tray-popup-today.png", PopupDiskFilter::Today, None, POPUP_WIDTH, POPUP_HEIGHT),
+            (
+                "tray-popup-today.png",
+                PopupDiskFilter::Today,
+                None,
+                POPUP_WIDTH,
+                POPUP_HEIGHT,
+            ),
             (
                 "tray-popup-peek.png",
                 PopupDiskFilter::Today,
@@ -1506,8 +1727,20 @@ impl TrayPopupApp {
                 POPUP_WIDTH,
                 POPUP_HEIGHT,
             ),
-            ("tray-popup-narrow.png", PopupDiskFilter::Today, Some(ProcessPeekKind::Cpu), 340.0, 480.0),
-            ("tray-popup-wide.png", PopupDiskFilter::Month, Some(ProcessPeekKind::Vram), 640.0, 620.0),
+            (
+                "tray-popup-narrow.png",
+                PopupDiskFilter::Today,
+                Some(ProcessPeekKind::Cpu),
+                340.0,
+                480.0,
+            ),
+            (
+                "tray-popup-wide.png",
+                PopupDiskFilter::Month,
+                Some(ProcessPeekKind::Vram),
+                640.0,
+                620.0,
+            ),
         ];
         if self.screenshot_step >= SHOTS.len() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1951,12 +2184,17 @@ fn mini_donut_tile(
                         .strong()
                         .color(text_primary()),
                 );
-                ui.add(egui::Label::new(RichText::new(sub).size(10.0).color(text_muted())).truncate())
-                    .on_hover_text(tooltip);
+                ui.add(
+                    egui::Label::new(RichText::new(sub).size(10.0).color(text_muted())).truncate(),
+                )
+                .on_hover_text(tooltip);
             });
         });
     if let Some(tip) = click_tooltip {
-        let click = frame_resp.response.interact(Sense::click()).on_hover_text(tip);
+        let click = frame_resp
+            .response
+            .interact(Sense::click())
+            .on_hover_text(tip);
         if click.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -2192,7 +2430,10 @@ mod tests {
                     app.render_contents(ui, &ui_ctx);
                 });
                 out.textures_delta.clear();
-                assert!(!out.shapes.is_empty(), "empty render for {filter:?} at {w}x{h}");
+                assert!(
+                    !out.shapes.is_empty(),
+                    "empty render for {filter:?} at {w}x{h}"
+                );
             }
         }
     }
@@ -2225,15 +2466,24 @@ mod tests {
                     app.render_contents(ui, &ui_ctx);
                 });
                 out.textures_delta.clear();
-                assert!(!out.shapes.is_empty(), "empty render for {peek:?} at {w}x{h}");
+                assert!(
+                    !out.shapes.is_empty(),
+                    "empty render for {peek:?} at {w}x{h}"
+                );
             }
         }
     }
 
     #[test]
     fn toggle_peek_toggles_and_switches_kind() {
-        assert_eq!(toggle_peek(None, ProcessPeekKind::Cpu), Some(ProcessPeekKind::Cpu));
-        assert_eq!(toggle_peek(Some(ProcessPeekKind::Cpu), ProcessPeekKind::Cpu), None);
+        assert_eq!(
+            toggle_peek(None, ProcessPeekKind::Cpu),
+            Some(ProcessPeekKind::Cpu)
+        );
+        assert_eq!(
+            toggle_peek(Some(ProcessPeekKind::Cpu), ProcessPeekKind::Cpu),
+            None
+        );
         assert_eq!(
             toggle_peek(Some(ProcessPeekKind::Cpu), ProcessPeekKind::Ram),
             Some(ProcessPeekKind::Ram)
@@ -2242,18 +2492,41 @@ mod tests {
             toggle_peek(Some(ProcessPeekKind::Ram), ProcessPeekKind::Vram),
             Some(ProcessPeekKind::Vram)
         );
-        assert_eq!(toggle_peek(Some(ProcessPeekKind::Vram), ProcessPeekKind::Vram), None);
+        assert_eq!(
+            toggle_peek(Some(ProcessPeekKind::Vram), ProcessPeekKind::Vram),
+            None
+        );
     }
 
     #[test]
     fn top_cpu_processes_sorts_and_limits_to_three() {
         let sample = Sample {
             processes: vec![
-                Process { pid: 10, name: "low.exe".into(), cpu: Some(1.2) },
-                Process { pid: 20, name: "high.exe".into(), cpu: Some(45.6) },
-                Process { pid: 30, name: "none.exe".into(), cpu: None },
-                Process { pid: 40, name: "mid.exe".into(), cpu: Some(12.3) },
-                Process { pid: 50, name: "top2.exe".into(), cpu: Some(25.0) },
+                Process {
+                    pid: 10,
+                    name: "low.exe".into(),
+                    cpu: Some(1.2),
+                },
+                Process {
+                    pid: 20,
+                    name: "high.exe".into(),
+                    cpu: Some(45.6),
+                },
+                Process {
+                    pid: 30,
+                    name: "none.exe".into(),
+                    cpu: None,
+                },
+                Process {
+                    pid: 40,
+                    name: "mid.exe".into(),
+                    cpu: Some(12.3),
+                },
+                Process {
+                    pid: 50,
+                    name: "top2.exe".into(),
+                    cpu: Some(25.0),
+                },
             ],
             ..Default::default()
         };
@@ -2271,16 +2544,44 @@ mod tests {
         const MIB: u64 = 1024 * 1024;
         let sample = Sample {
             processes: vec![
-                Process { pid: 101, name: "alpha.exe".into(), cpu: None },
-                Process { pid: 202, name: "beta.exe".into(), cpu: None },
+                Process {
+                    pid: 101,
+                    name: "alpha.exe".into(),
+                    cpu: None,
+                },
+                Process {
+                    pid: 202,
+                    name: "beta.exe".into(),
+                    cpu: None,
+                },
             ],
             adapters: vec![Adapter {
                 id: 1,
                 processes: vec![
-                    GpuProcess { pid: 101, dedicated: Some(256 * MIB), shared: None, load: None },
-                    GpuProcess { pid: 303, dedicated: Some(1024 * MIB), shared: None, load: None },
-                    GpuProcess { pid: 202, dedicated: Some(512 * MIB), shared: None, load: None },
-                    GpuProcess { pid: 404, dedicated: Some(64 * MIB), shared: None, load: None },
+                    GpuProcess {
+                        pid: 101,
+                        dedicated: Some(256 * MIB),
+                        shared: None,
+                        load: None,
+                    },
+                    GpuProcess {
+                        pid: 303,
+                        dedicated: Some(1024 * MIB),
+                        shared: None,
+                        load: None,
+                    },
+                    GpuProcess {
+                        pid: 202,
+                        dedicated: Some(512 * MIB),
+                        shared: None,
+                        load: None,
+                    },
+                    GpuProcess {
+                        pid: 404,
+                        dedicated: Some(64 * MIB),
+                        shared: None,
+                        load: None,
+                    },
                 ],
                 ..Default::default()
             }],

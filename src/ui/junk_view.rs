@@ -45,11 +45,28 @@ pub fn render_junk_view(
 ) {
     let selected_count = items.iter().filter(|i| i.selected).count();
 
+    let query = state.filter.to_lowercase();
+    let mut indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            if state.filter == crate::scanner::build_cache::CATEGORY {
+                return item.category == state.filter;
+            }
+            query.is_empty()
+                || item.name.to_lowercase().contains(&query)
+                || item.category.to_lowercase().contains(&query)
+                || item.path.to_string_lossy().to_lowercase().contains(&query)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
     // Compact toolbar
     ui.horizontal_wrapped(|ui| {
         if toolbar_btn(ui, "Select Safe", BtnStyle::Safe, true).clicked() {
-            for item in items.iter_mut() {
-                item.selected = item.risk == JunkRisk::Safe;
+            for item in items.iter_mut() { item.selected = false; }
+            for &idx in &indices {
+                items[idx].selected = items[idx].risk == JunkRisk::Safe;
             }
             state.confirm_clean = false;
         }
@@ -60,6 +77,9 @@ pub fn render_junk_view(
             state.confirm_clean = false;
         }
 
+        if ui.selectable_label(state.filter == crate::scanner::build_cache::CATEGORY, "Build caches").clicked() {
+            state.filter = if state.filter == crate::scanner::build_cache::CATEGORY { String::new() } else { crate::scanner::build_cache::CATEGORY.into() };
+        }
         ui.add(
             egui::TextEdit::singleline(&mut state.filter)
                 .hint_text("Filter name, path, category...")
@@ -67,7 +87,7 @@ pub fn render_junk_view(
         );
 
         ui.label(
-            RichText::new("Windows OS files protected; allowlisted caches & dev artifacts only.")
+            RichText::new("Select Safe selects matching safe items. Build caches require over 7 days without changes.")
                 .size(11.0)
                 .color(text_dim()),
         );
@@ -89,7 +109,7 @@ pub fn render_junk_view(
             .show(ui.ctx(), |ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 48.0).clamp(260.0, 520.0));
                 ui.heading("Review cleanup");
-                ui.label("Review paths and estimated sizes. Contents may be deleted permanently if the Recycle Bin is unavailable.");
+                ui.label("Build cache files are permanently deleted. Other items may be permanently deleted if the Recycle Bin is unavailable.");
                 ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for item in items.iter_mut().filter(|item| item.selected) {
                         ui.checkbox(&mut item.selected, format!("{} · {}", item.name, format_bytes(item.size_bytes)));
@@ -128,20 +148,7 @@ pub fn render_junk_view(
 
     ui.add_space(6.0);
 
-    // Filter + sort indices
-    let query = state.filter.to_lowercase();
-    let mut indices: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            query.is_empty()
-                || item.name.to_lowercase().contains(&query)
-                || item.category.to_lowercase().contains(&query)
-                || item.path.to_string_lossy().to_lowercase().contains(&query)
-        })
-        .map(|(i, _)| i)
-        .collect();
-
+    // Sort matching items
     indices.sort_by(|&a, &b| {
         let ord = match state.sort_by {
             JunkSort::Size => items[a].size_bytes.cmp(&items[b].size_bytes),

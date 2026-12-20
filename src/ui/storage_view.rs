@@ -227,7 +227,7 @@ impl StorageView {
                 .id_salt("storage_manage")
                 .show(ui, |ui| {
                     if page == Page::Settings {
-                        self.render_preferences(ui, drives);
+                        self.render_preferences(ui, drives, report);
                     } else {
                         if self.inspection.is_some() {
                             ui.weak("Loading storage activity…");
@@ -729,7 +729,7 @@ impl StorageView {
         false
     }
 
-    fn render_preferences(&mut self, ui: &mut egui::Ui, drives: &[DriveInfo]) {
+    fn render_preferences(&mut self, ui: &mut egui::Ui, drives: &[DriveInfo], report: Option<&ScanReport>) {
         ui.heading("Background monitoring");
         let old = self.preferences.monitor.clone();
         let mut m = old.clone();
@@ -765,6 +765,7 @@ impl StorageView {
             ui.checkbox(&mut m.ram_alert, "Warn when RAM stays at or above 90% for 5 minutes");
             ui.checkbox(&mut m.disk_alert, "Warn when free space falls below the disk threshold");
             ui.checkbox(&mut m.bloat_alert, "Alert on sudden folder Bloat Spikes");
+            ui.checkbox(&mut m.hardware_alert, "Drive warnings and heat alerts (every 5 min)");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Monitored drive");
                 egui::ComboBox::from_id_salt("monitor_drive")
@@ -879,6 +880,20 @@ impl StorageView {
                 } else {
                     auto.target_allowlist.retain(|item| !same_path(item));
                 }
+            }
+        }
+        ui.strong("Project build caches");
+        ui.weak(format!("Scan a drive to find Rust and Next.js caches. Cleanup requires over {} days without changes.", auto.max_cache_age_days.max(7)));
+        if let Some(report) = report {
+            for item in report.junk_items.iter().filter(|item| item.category == crate::scanner::build_cache::CATEGORY) {
+                let mut checked = auto.target_allowlist.contains(&item.path);
+                ui.push_id(&item.path, |ui| {
+                    if ui.checkbox(&mut checked, format!("{} - {} at scan", item.name, format_bytes(item.size_bytes))).changed() {
+                        if checked { auto.target_allowlist.push(item.path.clone()); }
+                        else { auto.target_allowlist.retain(|path| path != &item.path); }
+                    }
+                    ui.weak(item.path.display().to_string());
+                });
             }
         }
         if auto.target_allowlist.is_empty() {

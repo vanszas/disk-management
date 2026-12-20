@@ -4,6 +4,55 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.5.0] - 2026-12-20
+
+### Windows
+- Group drive health, temperature and space per device in Quick Monitor and Hardware Monitor. Separate Windows status from measured endurance, with SMART details on demand.
+- Open Cleanup & Cache from the monitor for review. Opening the panel never deletes files.
+- Quick Monitor links to Windows Game Mode settings and can reduce its own polling while gaming.
+
+### Android
+- Open Game Center and Safe Clean from Overview or the widget. Review old DiskManagement preview files before cleanup; other apps stay untouched.
+- Hardware readings depend on the sensors Android exposes. Game profiles default to Safe. Manual recommendations do not modify games. Advanced controls are for offline use only; check game rules, since account and save risks remain.
+
+## [0.4.23] - 2026-12-20
+
+### Windows
+- Distinguish partial USB SMART data from verified endurance. Show why health is unavailable even when temperature and hours can be read.
+
+## [0.4.22] - 2026-12-20
+
+### Windows
+- Show estimated SSD health and source on Overview, with per-drive summaries above tray details.
+- Try SCSI endurance and SAT-12 for USB drives. A zero Windows USB wear counter alone no longer implies 100% health.
+
+## [0.4.21] - 2026-12-19
+
+### Windows
+- Quick Monitor shows Windows health, estimated endurance and used space separately for each drive. Added NVMe temperature sensors and a Current/Minimum/Maximum history table.
+- Try Check drives for USB SMART via compatible SAT bridges. Unavailable readings remain N/A.
+
+## [0.4.20] - 2026-12-19
+
+### Fixed
+- Windows Quick Monitor keeps SMART readings below the header while scrolling CPU, memory and Disk Usage. Additional drives scroll independently.
+
+## [0.4.19] - 2026-12-19
+
+### Added
+- Windows tray: hover for temperature and estimated drive endurance, click for SMART and GPU readings even with notifications off.
+- Windows Hardware Monitor: automatic read-only NVMe SMART, ATA failure prediction and attributes where supported, endurance history, sensor ranges, charts and JSON export. Check drives retries with Windows approval. USB bridges may hide SMART.
+- NVIDIA power, fan, clocks and hardware thermal slowdown; memory speed, battery and optional LibreHardwareMonitor WMI telemetry. Opt in to hardware alerts in tray settings. No kernel driver installed.
+
+## [0.4.18] - 2026-12-13
+
+### Fixed
+- Windows evaluates Rust incremental caches per compilation session, so recent builds no longer hide older sessions.
+
+### Added
+- Windows Cleanup & Cache can filter Rust incremental and Next.js webpack caches unchanged for over seven days. Select Safe respects the current filter. Only recognized generated files are permanently removed. Builds may take longer afterward.
+- Settings → Daily cleanup lets you opt in per scanned cache. The longer of seven days and your configured minimum applies. Scan again to discover new projects.
+
 ## [0.4.16] - 2026-12-13
 
 ### Fixed

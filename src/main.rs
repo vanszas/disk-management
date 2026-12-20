@@ -138,6 +138,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     let report = args.iter().any(|a| a == "--monitor-report");
+    let cleanup_review = args.iter().any(|a| a == "--cleanup-review");
     if demo_dir.is_none() && audit_dir.is_none() && storage::preferences().monitor.enabled {
         if let Err(err) = tray::start() { eprintln!("Tray monitor: {err}"); }
     }
@@ -156,6 +157,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             let mut app = DiskApp::default();
             if report { app.open_monitor_report(); }
+            if cleanup_review { app.open_cleanup_review(); }
             if let Some(dir) = scan_dir {
                 app.open_scan_path(&cc.egui_ctx, dir);
             }

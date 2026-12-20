@@ -1,3 +1,4 @@
+mod sensors;
 use crate::models::format_bytes;
 use crate::scanner::hardware_health::{HealthReport, read_health};
 use crate::scanner::ollama::{self, OllamaLoadedModel};
@@ -66,6 +67,7 @@ pub struct PerformanceView {
     init_started: Instant,
     health_request: Option<Receiver<Result<HealthReport, String>>>,
     disk_health: Option<Result<HealthReport, String>>,
+    sensors: sensors::Sensors,
 }
 
 impl Default for PerformanceView {
@@ -110,6 +112,7 @@ impl Default for PerformanceView {
             init_started: Instant::now(),
             health_request: None,
             disk_health: None,
+            sensors: Default::default(),
         }
     }
 }
@@ -127,10 +130,12 @@ pub struct OverviewTelemetry {
 
 impl PerformanceView {
     pub fn set_demo_sample(&mut self) {
+        self.sensors.demo = true;
         const GIB: u64 = 1024 * 1024 * 1024;
         const MIB: u64 = 1024 * 1024;
         self.paused = true;
-        self.resource = Resource::Gpu;
+        self.resource = Resource::Health;
+        self.disk_health = Some(Ok(crate::scanner::hardware_health::demo_health()));
         self.sample = Sample {
             cpu_name: "AMD Ryzen 7 8700F 8-Core Processor".into(),
             physical_cores: Some(8),
@@ -240,6 +245,7 @@ impl PerformanceView {
                     })
                     .collect(),
             });
+            self.sensors.sample(&sample);
             self.sample = sample;
         }
         if self.paused || (!live && !overview) {
@@ -307,14 +313,7 @@ impl PerformanceView {
                 {
                     nav = Some(false);
                 }
-                if kpi_tile(
-                    &mut c[2],
-                    "VRAM",
-                    &vram_value,
-                    vram_detail.as_deref(),
-                    None,
-                )
-                .clicked()
+                if kpi_tile(&mut c[2], "VRAM", &vram_value, vram_detail.as_deref(), None).clicked()
                 {
                     nav = Some(false);
                 }
@@ -341,14 +340,7 @@ impl PerformanceView {
             });
             ui.add_space(6.0);
             ui.columns(2, |c| {
-                if kpi_tile(
-                    &mut c[0],
-                    "VRAM",
-                    &vram_value,
-                    vram_detail.as_deref(),
-                    None,
-                )
-                .clicked()
+                if kpi_tile(&mut c[0], "VRAM", &vram_value, vram_detail.as_deref(), None).clicked()
                 {
                     nav = Some(false);
                 }
@@ -360,20 +352,66 @@ impl PerformanceView {
         nav
     }
 
-    fn refresh_health(&mut self, ctx: &egui::Context) {
+    fn refresh_health(&mut self, ctx: &egui::Context, manual: bool) {
+        self.sensors.refreshed = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
         self.health_request = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(read_health().map_err(|err| err.to_string()));
+            let result = if manual {
+                read_health()
+            } else {
+                crate::scanner::hardware_health::query_health()
+            };
+            let _ = tx.send(result.map_err(|err| err.to_string()));
             ctx.request_repaint();
         });
     }
 
-    fn render_health(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn overview_health(&mut self, ui: &mut egui::Ui) {
+        self.health_header(ui);
+        match &self.disk_health {
+            Some(Ok(report)) => {
+                for disk in &report.disks {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&disk.name);
+                        let color = match disk.wear {
+                            Some(90..) => status_crit(),
+                            Some(80..) => status_warn(),
+                            Some(_) => status_safe(),
+                            None => text_muted(),
+                        };
+                        ui.colored_label(color, disk.summary());
+                        ui.label(disk.wear_source());
+                        ui.weak(format!("Windows: {}", disk.status));
+                    });
+                    if disk.wear.is_none() && let Some(reason) = &disk.diagnostic {
+                        ui.weak(reason);
+                    }
+                }
+            }
+            Some(Err(reason)) => { ui.weak(reason); }
+            None => {}
+        }
+        ui.separator();
+    }
+
+    fn health_header(&mut self, ui: &mut egui::Ui) {
+        if !self.sensors.demo
+            && self.health_request.is_none()
+            && self
+                .sensors
+                .refreshed
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            self.refresh_health(ui.ctx(), false);
+        }
         if let Some(request) = &self.health_request {
             match request.try_recv() {
                 Ok(result) => {
+                    if let Ok(report) = &result {
+                        self.sensors.health(report);
+                    }
                     self.disk_health = Some(result);
                     self.health_request = None;
                 }
@@ -385,57 +423,64 @@ impl PerformanceView {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Storage health");
-            if ui.add_enabled(self.health_request.is_none(), egui::Button::new("Check drives")).clicked() {
-                self.refresh_health(ui.ctx());
+            ui.strong("SSD Health · estimated endurance left");
+            if ui
+                .add_enabled(
+                    self.health_request.is_none(),
+                    egui::Button::new("Check drives"),
+                )
+                .clicked()
+            {
+                self.refresh_health(ui.ctx(), true);
             }
             if self.health_request.is_some() {
                 ui.spinner();
-                ui.label("Waiting for Windows approval or drive results...");
+                ui.label("Reading drive sensors...");
             }
         });
+    }
+
+    fn render_health(&mut self, ui: &mut egui::Ui) {
+        self.health_header(ui);
         if let Some(result) = &self.disk_health {
             match result {
-                Ok(report) if report.disks.is_empty() => { ui.label("Windows reported no physical drives."); }
-                Ok(report) => for disk in &report.disks {
-                    card_frame().show(ui, |ui| {
-                        ui.strong(if disk.name.is_empty() { "Physical drive" } else { &disk.name });
-                        let (label, color) = match disk.status.as_str() {
-                            "Healthy" => ("Healthy", status_safe()),
-                            "Warning" => ("Warning", status_warn()),
-                            "Unhealthy" => ("Unhealthy", status_crit()),
-                            _ => ("Health unavailable", text_muted()),
-                        };
-                        ui.colored_label(color, format!("{} · {label}", disk.media));
-                        if let Some(reason) = &disk.diagnostic {
-                            ui.weak(reason);
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            metric(ui, "Temperature", &counter(disk.temperature, " °C"));
-                            metric(ui, "Wear used", &counter(disk.wear, "%"));
-                            metric(ui, "Power-on time", &counter(disk.hours, " h"));
+                Ok(report) if report.disks.is_empty() => {
+                    ui.label("Windows reported no physical drives.");
+                }
+                Ok(report) => {
+                    for disk in &report.disks {
+                        card_frame().show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            sensors::drive(ui, disk);
                         });
-                        ui.horizontal_wrapped(|ui| {
-                            metric(ui, "Uncorrected reads", &counter(disk.read_errors, ""));
-                            metric(ui, "Uncorrected writes", &counter(disk.write_errors, ""));
-                        });
-                    });
-                    ui.add_space(6.0);
-                },
-                Err(error) => { ui.colored_label(status_warn(), error); }
+                        ui.add_space(6.0);
+                    }
+                }
+                Err(error) => {
+                    ui.colored_label(status_warn(), error);
+                }
             }
         }
-        ui.weak("Drive counters depend on the Windows driver. Missing counters show as unavailable.");
+        ui.weak(
+            "Drive counters depend on the Windows driver. Missing counters show as unavailable.",
+        );
         ui.add_space(8.0);
         ui.strong("Live operating conditions");
         card_frame().show(ui, |ui| {
-            let ram = self.sample.ram_used.zip(self.sample.ram_total)
+            let ram = self
+                .sample
+                .ram_used
+                .zip(self.sample.ram_total)
                 .filter(|(_, total)| *total > 0)
                 .map(|(used, total)| format!("{} / {}", format_bytes(used), format_bytes(total)))
                 .unwrap_or_else(|| "Unavailable".into());
             metric(ui, "RAM in use", &ram);
             if let Some(Ok(report)) = &self.disk_health {
-                metric(ui, "Last Windows memory diagnostic", &report.memory_diagnostic);
+                metric(
+                    ui,
+                    "Last Windows memory diagnostic",
+                    &report.memory_diagnostic,
+                );
                 metric(ui, "Display driver recovery", &report.display_recovery);
             }
             metric(ui, "CPU usage", &pct(self.sample.cpu));
@@ -443,26 +488,40 @@ impl PerformanceView {
                 ui.separator();
                 ui.strong(&gpu.name);
                 metric(ui, "GPU usage", &pct(gpu.load));
-                metric(ui, "GPU temperature", &gpu.temperature_c
-                    .map_or_else(|| "Unavailable".into(), |temp| format!("{temp} °C")));
+                metric(
+                    ui,
+                    "Hardware thermal slowdown",
+                    match gpu.sensors.thermal_slowdown {
+                        Some(true) => "Active",
+                        Some(false) => "Inactive",
+                        None => "N/A",
+                    },
+                );
+                metric(
+                    ui,
+                    "GPU temperature",
+                    &gpu.temperature_c
+                        .map_or_else(|| "Unavailable".into(), |temp| format!("{temp} °C")),
+                );
                 if let Some((used, total)) = gpu.dedicated.zip(gpu.dedicated_capacity) {
-                    metric(ui, "Dedicated VRAM", &format!("{} / {}", format_bytes(used), format_bytes(total)));
+                    metric(
+                        ui,
+                        "Dedicated VRAM",
+                        &format!("{} / {}", format_bytes(used), format_bytes(total)),
+                    );
                 }
             }
             if self.sample.adapters.is_empty() {
                 ui.weak("GPU telemetry unavailable");
             }
         });
+        self.sensors.render(ui);
     }
 
     pub fn render(&mut self, ui: &mut egui::Ui) -> bool {
         let mut memory_tools = false;
         let ctx = ui.ctx().clone();
-        section_header(
-            ui,
-            "Hardware Monitor",
-            None,
-        );
+        section_header(ui, "Hardware Monitor", None);
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             for (tab, label) in [
@@ -489,10 +548,16 @@ impl PerformanceView {
                 )
                 .clicked()
             {
-                self.export_status = Some(match export(&self.sample) {
-                    Ok(path) => format!("Saved {}", path.display()),
-                    Err(err) => format!("Export failed: {err}"),
-                });
+                self.export_status = Some(
+                    match export(
+                        &self.sample,
+                        &self.sensors,
+                        self.disk_health.as_ref().and_then(|r| r.as_ref().ok()),
+                    ) {
+                        Ok(path) => format!("Saved {}", path.display()),
+                        Err(err) => format!("Export failed: {err}"),
+                    },
+                );
             }
         });
         if self.resource == Resource::Health {
@@ -848,7 +913,8 @@ impl PerformanceView {
                 .collect();
 
             let active_pids: HashSet<u32> = vram_rows.iter().map(|r| r.pid).collect();
-            self.selected_vram_pids.retain(|pid| active_pids.contains(pid));
+            self.selected_vram_pids
+                .retain(|pid| active_pids.contains(pid));
 
             let reclaimable_total: u64 = vram_rows
                 .iter()
@@ -972,10 +1038,7 @@ impl PerformanceView {
                 b_pin.cmp(&a_pin).then_with(|| match self.gpu_sort {
                     GpuSort::Dedicated => b.dedicated.cmp(&a.dedicated),
                     GpuSort::Shared => b.shared.cmp(&a.shared),
-                    GpuSort::Load => b
-                        .load
-                        .unwrap_or(-1.0)
-                        .total_cmp(&a.load.unwrap_or(-1.0)),
+                    GpuSort::Load => b.load.unwrap_or(-1.0).total_cmp(&a.load.unwrap_or(-1.0)),
                 })
             });
 
@@ -1045,15 +1108,16 @@ impl PerformanceView {
                                 self.pending_end_pid = None;
                                 self.selected_vram_pids.remove(&r.pid);
                                 self.last_request = None;
-                                self.vram_status = Some(match terminate_process_safe(r.pid, &r.name) {
-                                    Ok(()) => format!(
-                                        "Ended {} (#{}) · freed ~{} VRAM.",
-                                        r.name,
-                                        r.pid,
-                                        format_bytes(r.dedicated)
-                                    ),
-                                    Err(err) => err,
-                                });
+                                self.vram_status =
+                                    Some(match terminate_process_safe(r.pid, &r.name) {
+                                        Ok(()) => format!(
+                                            "Ended {} (#{}) · freed ~{} VRAM.",
+                                            r.name,
+                                            r.pid,
+                                            format_bytes(r.dedicated)
+                                        ),
+                                        Err(err) => err,
+                                    });
                             }
                             if ui.small_button("Cancel").clicked() {
                                 self.pending_end_pid = None;
@@ -1195,7 +1259,11 @@ fn pct(value: Option<f64>) -> String {
     value.map_or_else(|| "Unavailable".into(), |v| format!("{v:.0}%"))
 }
 
-fn export(sample: &Sample) -> std::io::Result<std::path::PathBuf> {
+fn export(
+    sample: &Sample,
+    sensors: &sensors::Sensors,
+    health: Option<&HealthReport>,
+) -> std::io::Result<std::path::PathBuf> {
     let dir = crate::storage::data_dir().join("exports");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!(
@@ -1207,6 +1275,9 @@ fn export(sample: &Sample) -> std::io::Result<std::path::PathBuf> {
         .write(true)
         .create_new(true)
         .open(&path)?;
-    file.write_all(&serde_json::to_vec_pretty(sample)?)?;
+    let mut data = serde_json::to_value(sample)?;
+    data["sensor_history"] = serde_json::to_value(sensors)?;
+    data["health"] = serde_json::to_value(health)?;
+    file.write_all(&serde_json::to_vec_pretty(&data)?)?;
     Ok(path)
 }

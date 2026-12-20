@@ -215,6 +215,10 @@ where
     if crate::storage::normalized(dir) != crate::storage::normalized(&canonical) {
         return Err("Redirected cache directory".into());
     }
+    if crate::scanner::build_cache::matches_root(dir) {
+        let (deleted, skipped, _) = crate::scanner::build_cache::clean(dir, std::time::SystemTime::now(), |_| true)?;
+        return Ok((deleted, skipped, if skipped == 0 { 0 } else { measure_dir_size(dir).0 }));
+    }
     if classify_path_safety(dir) != PathSafety::AllowedCache {
         return Err(
             "Blocked for safety: Directory is not an allowlisted cache folder".to_string(),
@@ -870,31 +874,44 @@ pub fn spawn_focus_reclaim(
     tx: Sender<ScanMessage>,
     ctx: egui::Context,
 ) {
+    spawn_focus_reclaim_with_profile(
+        crate::scanner::focus_profiles::FocusProfile::Standard,
+        targets,
+        tx,
+        ctx,
+    );
+}
+
+pub fn spawn_focus_reclaim_with_profile(
+    profile: crate::scanner::focus_profiles::FocusProfile,
+    targets: Vec<(u32, String)>,
+    tx: Sender<ScanMessage>,
+    ctx: egui::Context,
+) {
     thread::spawn(move || {
-        let before = ram::get_ram_summary();
-        let mut closed = 0u32;
-        let mut failed = 0u32;
-        for (pid, name) in targets {
-            if ram::terminate_process_safe(pid, &name).is_ok() {
-                closed += 1;
-            } else {
-                failed += 1;
-            }
-        }
-        thread::sleep(std::time::Duration::from_millis(350));
-        let snap = ram::capture_ram_snapshot();
+        let (stats, snap) = crate::scanner::focus_profiles::run_reclaim(profile, targets);
         let updated_drives = drives::list_drives();
-        let reclaimed = snap
-            .summary
-            .avail_phys_bytes
-            .saturating_sub(before.avail_phys_bytes);
-        let msg = if reclaimed > 0 {
+        let label = profile.label();
+        let msg = if stats.trimmed > 0 {
             format!(
-                "Focus Mode: closed {closed} processes, freed ~{} RAM ({failed} skipped).",
-                format_bytes(reclaimed)
+                "{label}: closed {} procs, trimmed {} working sets, freed ~{} RAM ({} skipped).",
+                stats.closed,
+                stats.trimmed,
+                format_bytes(stats.freed_bytes),
+                stats.failed
+            )
+        } else if stats.freed_bytes > 0 {
+            format!(
+                "{label}: closed {} processes, freed ~{} RAM ({} skipped).",
+                stats.closed,
+                format_bytes(stats.freed_bytes),
+                stats.failed
             )
         } else {
-            format!("Focus Mode: closed {closed} processes ({failed} skipped).")
+            format!(
+                "{label}: closed {} processes ({} skipped).",
+                stats.closed, stats.failed
+            )
         };
 
         let _ = tx.send(ScanMessage::RamUpdated(snap));
@@ -1293,12 +1310,19 @@ pub fn run_watchdog_clean_at(
             report.skipped_targets += 1;
             continue;
         }
-        if !is_watchdog_eligible_dir(&dir) {
+        let (deleted, freed) = if crate::scanner::build_cache::matches_root(&dir) {
+            let Ok((count, skipped, bytes)) = crate::scanner::build_cache::clean(&dir, cutoff, &selected) else {
+                report.skipped_targets += 1;
+                continue;
+            };
+            if skipped > 0 { report.skipped_targets += 1; }
+            (count, bytes)
+        } else if is_watchdog_eligible_dir(&dir) {
+            clean_stale_cache_entries(&dir, cutoff, &selected)
+        } else {
             report.skipped_targets += 1;
             continue;
-        }
-
-        let (deleted, freed) = clean_stale_cache_entries(&dir, cutoff, &selected);
+        };
         if deleted > 0 {
             report.cleaned_targets += 1;
             report.deleted_items += deleted;
