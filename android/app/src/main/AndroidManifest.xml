@@ -1,3 +1,4 @@
+<!-- Ivan Susendra (vanszas) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -38,12 +39,39 @@
             </intent-filter>
         </activity>
 
-        <receiver android:name=".DiskWidgetProvider" android:exported="true" android:label="Disk &amp; RAM Monitor">
+        <receiver android:name=".DiskWidgetProvider" android:exported="false" android:label="Quick Monitor">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/disk_widget_info" />
         </receiver>
+
+        <receiver android:name=".DeviceHealthWidgetProvider" android:exported="false" android:label="Device Health">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/device_health_widget_info" />
+        </receiver>
+
+        <receiver android:name=".MinimalWidgetProvider" android:exported="false" android:label="Minimal">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/minimal_widget_info" />
+        </receiver>
+
+        <receiver android:name=".GameBoosterWidgetProvider" android:exported="false" android:label="Game Booster">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/game_booster_widget_info" />
+        </receiver>
+
+        <receiver android:name=".StorageCleanerWidgetProvider" android:exported="false" android:label="Storage Cleaner">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/storage_cleaner_widget_info" />
+        </receiver>
     </application>
 </manifest>
-

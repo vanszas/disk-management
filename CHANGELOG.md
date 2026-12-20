@@ -4,6 +4,16 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.5.2] - Windows and Android
+
+- Windows: expand Advanced SMART details independently for each physical drive.
+- Android: choose Quick Monitor, Device Health, Minimal, Game Booster or Storage Cleaner from the widget picker.
+
+## [0.5.1] - Android
+
+- Compact health overview and game library with grouped graphics controls.
+- Resize the home widget to change the layout. Choose theme, opacity, refresh interval and a pinned game in Widget settings. Android may delay background updates.
+
 ## [0.5.0] - 2026-12-20
 
 ### Windows

@@ -131,7 +131,7 @@ fn volume_usage(volume: &str) -> Option<f32> {
     value.is_finite().then_some(value.clamp(0.0, 100.0))
 }
 
-pub(super) fn drive(ui: &mut egui::Ui, disk: &DiskHealth) {
+pub(super) fn drive(ui: &mut egui::Ui, disk: &DiskHealth, slot: usize) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(if disk.name.is_empty() {
@@ -192,54 +192,56 @@ pub(super) fn drive(ui: &mut egui::Ui, disk: &DiskHealth) {
     } else {
         ui.label("SMART unavailable: the drive or Windows driver did not provide SMART data.");
     }
-    ui.collapsing("Advanced SMART details", |ui| {
-        if let Some(reason) = &disk.diagnostic {
-            ui.label(reason);
-        }
-        metric(ui, "Wear used", &counter(disk.wear, "%"));
-        metric(ui, "Power-on time", &counter(disk.hours, " h"));
-        metric(ui, "Uncorrected reads", &counter(disk.read_errors, ""));
-        metric(ui, "Uncorrected writes", &counter(disk.write_errors, ""));
-        if let Some(s) = &disk.smart {
-            for (i, temp) in &s.temperatures {
-                ui.label(format!("Sensor {i}: {temp} °C"));
+    egui::CollapsingHeader::new("Advanced SMART details")
+        .id_salt(("smart-details", &disk.identity, disk.number, slot))
+        .show(ui, |ui| {
+            if let Some(reason) = &disk.diagnostic {
+                ui.label(reason);
             }
-            for (name, value) in [("Host writes", s.written_tb), ("Host reads", s.read_tb)] {
-                if let Some(tb) = value {
-                    metric(ui, name, &format!("{tb:.3} TB"));
+            metric(ui, "Wear used", &counter(disk.wear, "%"));
+            metric(ui, "Power-on time", &counter(disk.hours, " h"));
+            metric(ui, "Uncorrected reads", &counter(disk.read_errors, ""));
+            metric(ui, "Uncorrected writes", &counter(disk.write_errors, ""));
+            if let Some(s) = &disk.smart {
+                for (i, temp) in &s.temperatures {
+                    ui.label(format!("Sensor {i}: {temp} °C"));
+                }
+                for (name, value) in [("Host writes", s.written_tb), ("Host reads", s.read_tb)] {
+                    if let Some(tb) = value {
+                        metric(ui, name, &format!("{tb:.3} TB"));
+                    }
+                }
+                metric(ui, "Available spare", &counter(s.spare.map(u64::from), "%"));
+                metric(
+                    ui,
+                    "Spare threshold",
+                    &counter(s.threshold.map(u64::from), "%"),
+                );
+                metric(ui, "Power cycles", &counter(s.cycles, ""));
+                metric(ui, "Unsafe shutdowns", &counter(s.unsafe_shutdowns, ""));
+                metric(ui, "Media errors", &counter(s.media_errors, ""));
+                metric(ui, "Warning flags", &format!("0x{:02X}", s.warning));
+                if !s.attributes.is_empty() {
+                    ui.label("ATA SMART · vendor-specific raw values");
+                    for (id, normalized, raw) in &s.attributes {
+                        let label = match id {
+                            5 => "Reallocated",
+                            197 => "Pending",
+                            198 => "Uncorrectable",
+                            194 => "Temperature",
+                            9 => "Power-on",
+                            _ => "",
+                        };
+                        ui.add(
+                            egui::Label::new(format!(
+                                "{id} {label} · normalized {normalized} · raw {raw}"
+                            ))
+                            .wrap(),
+                        );
+                    }
                 }
             }
-            metric(ui, "Available spare", &counter(s.spare.map(u64::from), "%"));
-            metric(
-                ui,
-                "Spare threshold",
-                &counter(s.threshold.map(u64::from), "%"),
-            );
-            metric(ui, "Power cycles", &counter(s.cycles, ""));
-            metric(ui, "Unsafe shutdowns", &counter(s.unsafe_shutdowns, ""));
-            metric(ui, "Media errors", &counter(s.media_errors, ""));
-            metric(ui, "Warning flags", &format!("0x{:02X}", s.warning));
-            if !s.attributes.is_empty() {
-                ui.label("ATA SMART · vendor-specific raw values");
-                for (id, normalized, raw) in &s.attributes {
-                    let label = match id {
-                        5 => "Reallocated",
-                        197 => "Pending",
-                        198 => "Uncorrectable",
-                        194 => "Temperature",
-                        9 => "Power-on",
-                        _ => "",
-                    };
-                    ui.add(
-                        egui::Label::new(format!(
-                            "{id} {label} · normalized {normalized} · raw {raw}"
-                        ))
-                        .wrap(),
-                    );
-                }
-            }
-        }
-    });
+        });
 }
 
 #[cfg(test)]
@@ -258,6 +260,86 @@ mod tests {
         assert_eq!(volume_usage("unknown"), None);
         assert_eq!(volume_usage("Used space NaN%"), None);
     }
+    #[test]
+    fn smart_details_toggle_independently() {
+        for width in [380., 720., 1200.] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if width == 720. {
+                egui::Visuals::light()
+            } else {
+                egui::Visuals::dark()
+            });
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                ctx.style_mut_of(theme, |style| style.animation_time = 0.0);
+            }
+            let disks: Vec<DiskHealth> = (0..2)
+                .map(|number| {
+                    serde_json::from_value(serde_json::json!({
+                "Number":number, "Name":"SSD", "Media":"SSD", "Status":"Healthy", "Hours":101+number
+            })).unwrap()
+                })
+                .collect();
+            let frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 1400.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        for (slot, disk) in disks.iter().enumerate() {
+                            card_frame().show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                drive(ui, disk, slot);
+                            });
+                            ui.add_space(6.0);
+                        }
+                    },
+                );
+                out.textures_delta.clear();
+                out
+            };
+            let mut output = frame(vec![]);
+            for (index, expected) in [
+                (0, [true, false]),
+                (1, [true, true]),
+                (0, [false, true]),
+                (1, [false, false]),
+            ] {
+                let pos = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t)
+                            if t.galley.text().contains("Advanced SMART details") =>
+                        {
+                            Some(t.pos + t.galley.size() / 2.)
+                        }
+                        _ => None,
+                    })
+                    .nth(index)
+                    .unwrap();
+                for pressed in [true, false] {
+                    frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: Default::default(),
+                        },
+                    ]);
+                }
+                output = frame(vec![]);
+                let shown = ["101 h","102 h"].map(|text| output.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(text) && s.clip_rect.contains(t.pos + t.galley.size()/2.))));
+                assert_eq!(shown, expected, "width {width}, drive {index}");
+            }
+        }
+    }
+
     #[test]
     fn bounded_and_missing() {
         let mut state = Sensors::default();

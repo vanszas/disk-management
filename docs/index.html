@@ -62,7 +62,7 @@
             <a class="button" id="dl-apk" href="https://github.com/vanszas/disk-management/releases/latest">Download Android (.apk)</a>
             <a class="button" href="guide/">Read the guide</a>
           </div>
-          <p class="meta" id="dl-meta">v0.4.16 · Windows 10 &amp; 11 portable x64 <code>.exe</code> · Android 8.0+ signed <code>.apk</code> · Zero-loss dedupe, CorpseFinder &amp; Wi-Fi LAN Offload · MIT</p>
+          <p class="meta" id="dl-meta">v0.5.2 · Windows 10/11 portable x64 .exe · Android 8.0+ signed .apk · In-app updates · MIT</p>
         </div>
         <figure>
           <a href="screenshots/overview-dark.png">
@@ -103,7 +103,7 @@
     <section class="section">
       <div class="wrap copy">
         <h2>Monitor hardware and verify files before deleting</h2>
-        <p>Check live CPU load, system memory, GPU activity, and dedicated VRAM alongside file-level safety tools across every workflow.</p>
+        <p>Open SSD Health and expand Advanced SMART details for each drive independently. Compare temperature and estimated endurance where supported. Some USB adapters do not expose SMART readings.</p>
         <div class="split">
           <article><h3>Duplicates, Similar Photos &amp; Zero-Loss Hardlinks</h3><p>Compare exact copies by SHA-256, near-duplicate bursts by perceptual dHash, or replace identical same-drive files with NTFS hardlinks without breaking projects.</p></article>
           <article><h3>Spotlight preview, Shrink Copy &amp; Secure Shred</h3><p>Focus items over a blurred veil with inline Shell thumbnails, launch video/audio safely, compress copies, or securely overwrite sensitive files.</p></article>
@@ -117,15 +117,16 @@
         <div class="feature-grid">
           <div class="copy">
             <h2>DiskManagement for Android</h2>
-            <p>Built with the same Obsidian &amp; Emerald workspace, Rust JNI treemap &amp; SHA-256 hashing, OS app-chooser media playback, daily background Watchdog alerts, and Android 11+ safe 30-day Trash.</p>
+            <p>Choose a home screen widget: Quick Monitor, Device Health, Minimal, Game Booster or Storage Cleaner. Resize it to see more detail, or show just one metric with Minimal.</p>
+            <p>Adjust the theme, background opacity and refresh interval in widget settings. Pin a game to launch it from your home screen.</p>
             <div class="actions">
-              <a class="button primary" href="https://github.com/vanszas/disk-management/releases/latest">Download APK</a>
+              <a class="button primary" id="android-apk" href="https://github.com/vanszas/disk-management/releases/latest">Download APK</a>
               <a class="button" href="guide/#android">Android setup guide</a>
             </div>
           </div>
           <figure>
-            <a href="screenshots/android-spotlight.svg">
-              <img src="screenshots/android-spotlight.svg" alt="DiskManagement Android screen with Rust JNI squarified treemap and blurred Spotlight Media3 video preview" width="960" height="540" loading="lazy" decoding="async">
+            <a href="screenshots/android-widgets.png">
+              <img src="screenshots/android-widgets.png" alt="Five Android widgets rendered at five sizes, from compact indicators to full monitoring cards" width="1150" height="1000" loading="lazy" decoding="async">
             </a>
           </figure>
         </div>
@@ -133,7 +134,7 @@
           <article><h3>Full storage, Types view &amp; Rust JNI engine</h3><p>All Files Access (<code>MANAGE_EXTERNAL_STORAGE</code>), real-time 0–100% progress, List/Treemap/Types breakdown, and native Rust SHA-256 duplicate hashing.</p></article>
           <article><h3>Spotlight App Chooser, Secure Shred &amp; Wi-Fi Offload</h3><p>Preview thumbnails over a blurred veil, choose any installed app to play movies or audio, move media to 30-day Trash, shred files permanently, or offload to PC over Wi-Fi.</p></article>
           <article><h3>CorpseFinder, Messenger &amp; Broken Media cleanup</h3><p>Detect uninstalled app leftovers in <code>Android/media</code>, WhatsApp Sent media, Telegram cache, Old Screenshots, corrupt files, and Cold Files.</p></article>
-          <article><h3>Daily Watchdog, widget &amp; signed APK updater</h3><p>Daily WorkManager alerts warn when free space drops below 15%, refresh the home widget, and install signed R8 release APKs directly in-app.</p></article>
+          <article><h3>Daily Watchdog &amp; signed updates</h3><p>Get a warning when free space drops below 15%. Check for signed APK updates in Settings.</p></article>
         </div>
       </div>
     </section>
@@ -171,6 +172,7 @@
         if (apk) {
           var elA = document.getElementById('dl-apk');
           elA.href = apk.browser_download_url;
+          document.getElementById('android-apk').href = apk.browser_download_url;
           elA.textContent = 'Download Android (' + fmt(apk.size) + ')';
         }
         if (rel.tag_name) {

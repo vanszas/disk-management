@@ -6,7 +6,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -49,25 +55,37 @@ internal fun AdvancedGameControls(packageName: String, fps: Int, scalePercent: I
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Game Mode ADB commands", text))
     }
-    Column {
-        Text("Advanced Game Mode (optional, ADB only)")
-        Text("Offline single-player only. Changes may violate game rules and risk bans. No anti-cheat bypass. Nothing runs automatically.")
-        Text("Requires Android 13+, an installed game visible to this app, USB debugging and a computer with ADB. OEM or game opt-out may prevent interventions. FPS caps cannot increase FPS.")
-        if (!ready) Text("Unavailable: target must be a visible installed game on Android 13+, FPS 0/30/40/45/60/90/120 and scale 70–100%.")
+    val c = LocalDmColors.current
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Game Mode via ADB", style = MaterialTheme.typography.titleMedium)
+        Text("Offline single-player only. Rule violations risk bans. No anti-cheat bypass. Nothing runs automatically.",
+            style = MaterialTheme.typography.bodyMedium)
+        Text("Requires USB debugging and a computer with ADB. The device or game may block changes. FPS caps cannot raise FPS.",
+            style = MaterialTheme.typography.bodyMedium, color = c.muted)
+        if (!ready) Text("Requires Android 13+, a visible installed game, FPS 0/30/40/45/60/90/120 and scale 70-100%.",
+            style = MaterialTheme.typography.bodyMedium)
         if (ready) {
             val readCommands = "adb shell device_config get game_overlay $packageName\nadb shell cmd game list-modes $packageName"
-            Text("1. Connect only the intended device. Copy and run these read-only commands. Save the exact overlay output and current mode externally before every change; stop if the mode cannot be determined.")
-            Button(onClick = { copy(readCommands) }) { Text("Copy backup/read commands") }
-            OutlinedTextField(value = backup, onValueChange = { backup = it; saved = false }, label = { Text("Exact overlay output (or null)") }, singleLine = true)
-            OutlinedTextField(value = originalMode, onValueChange = { originalMode = it; saved = false }, label = { Text("Original mode: standard, performance, battery") }, singleLine = true)
-            Text("2. Preserve the original values externally. The override replaces this package's entire overlay, including any OEM settings. Restore uses the exact values entered here; 'null' deletes the override. Other modes and settings may be lost until restore.")
-            androidx.compose.foundation.layout.Row { Checkbox(checked = saved, onCheckedChange = { saved = it }); Text("I saved the exact original overlay and mode externally") }
-            androidx.compose.foundation.layout.Row { Checkbox(checked = offline, onCheckedChange = { offline = it }); Text("I will use this only offline and single-player") }
-            androidx.compose.foundation.layout.Row { Checkbox(checked = risk, onCheckedChange = { risk = it }); Text("I understand rule violations and ban risk") }
+            Text("1. Back up current settings", style = MaterialTheme.typography.titleSmall)
+            Text("Connect only the intended device. Run the read-only commands. Save the exact overlay and mode externally before each change. Stop if the mode is unknown.",
+                style = MaterialTheme.typography.bodyMedium)
+            OutlinedButton(onClick = { copy(readCommands) }, modifier = Modifier.fillMaxWidth()) { Text("Copy backup commands") }
+            OutlinedTextField(value = backup, onValueChange = { backup = it; saved = false },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Exact overlay or null") }, singleLine = true)
+            OutlinedTextField(value = originalMode, onValueChange = { originalMode = it; saved = false },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Original mode") }, singleLine = true,
+                supportingText = { Text("standard, performance or battery") })
+            Text("2. Confirm offline use", style = MaterialTheme.typography.titleSmall)
+            Text("The override replaces the entire overlay for this game, including OEM settings. Other modes and settings may be lost until restore. Restore uses your exact entries. 'null' deletes the override.",
+                style = MaterialTheme.typography.bodyMedium)
+            GameConsent("I saved the exact original overlay and mode externally", saved) { saved = it }
+            GameConsent("I will use this only offline and single-player", offline) { offline = it }
+            GameConsent("I understand rule violations and ban risk", risk) { risk = it }
             val canExport = backupValid && modeValid && saved && offline && risk
-            Button(enabled = canExport, onClick = { action = "apply" }) { Text("Review change commands") }
-            Button(enabled = canExport, onClick = { action = "restore" }) { Text("Review restore commands") }
-            Text("Run one command at a time and stop on errors. Restart the game. Readback shows configuration only, not whether the intervention actually works; verify with FPS counter or Perfetto. Restore and verify before online play. Never select a different ADB device.")
+            Button(enabled = canExport, modifier = Modifier.fillMaxWidth(), onClick = { action = "apply" }) { Text("Review change commands") }
+            OutlinedButton(enabled = canExport, modifier = Modifier.fillMaxWidth(), onClick = { action = "restore" }) { Text("Review restore commands") }
+            Text("Never switch ADB devices. Run one command at a time. Stop on errors. Restart the game. Readback shows configuration only. Verify with an FPS counter or Perfetto. Restore and verify before online play.",
+                style = MaterialTheme.typography.bodyMedium)
         }
     }
     if (action != null && ready) {
@@ -93,7 +111,17 @@ internal fun AdvancedGameControls(packageName: String, fps: Int, scalePercent: I
                     saved = false
                 }) { Text("Confirm and copy") }
             },
-            dismissButton = { Button(onClick = { action = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { action = null }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun GameConsent(label: String, checked: Boolean, update: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox, onValueChange = update)
+        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
     }
 }

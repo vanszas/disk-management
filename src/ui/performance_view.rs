@@ -448,10 +448,10 @@ impl PerformanceView {
                     ui.label("Windows reported no physical drives.");
                 }
                 Ok(report) => {
-                    for disk in &report.disks {
+                    for (slot, disk) in report.disks.iter().enumerate() {
                         card_frame().show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            sensors::drive(ui, disk);
+                            sensors::drive(ui, disk, slot);
                         });
                         ui.add_space(6.0);
                     }

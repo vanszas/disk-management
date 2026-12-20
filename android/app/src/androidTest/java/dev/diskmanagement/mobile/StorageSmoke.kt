@@ -24,8 +24,37 @@ class StorageSmoke : Instrumentation() {
         start()
     }
 
+    private fun renderWidgets() {
+        val snapshot = DiskWidgetProvider.Companion.WidgetSnapshot(targetContext)
+        val density = targetContext.resources.displayMetrics.density
+        val modes = listOf("Quick Monitor", "Device Health", "Minimal", "Game Booster", "Storage Cleaner")
+        val sizes = listOf(110 to 48, 120 to 110, 260 to 48, 260 to 110, 320 to 180)
+        val providers = android.appwidget.AppWidgetManager.getInstance(targetContext).installedProviders
+        check(providers.count { it.provider.packageName == targetContext.packageName } >= modes.size)
+        for ((index, mode) in modes.withIndex()) for ((w, h) in sizes) {
+            val width = (w * density).toInt()
+            val height = (h * density).toInt()
+            val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+            runOnMainSync {
+                val host = android.widget.FrameLayout(targetContext)
+                val view = snapshot.render(w, h, mode).apply(targetContext, host)
+                fun exact(size: Int) = android.view.View.MeasureSpec.makeMeasureSpec(size, android.view.View.MeasureSpec.EXACTLY)
+                view.measure(exact(width), exact(height))
+                view.layout(0, 0, width, height)
+                view.draw(android.graphics.Canvas(bitmap))
+                val image = view.findViewById<android.widget.ImageView>(R.id.widget_art)
+                check(image.drawable != null && image.width > 0 && image.height > 0)
+                check(image.hasOnClickListeners() || view.hasOnClickListeners())
+            }
+            java.io.File(targetContext.cacheDir, "widget-$index-$w-$h.png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+    }
+
     override fun onStart() {
         try {
+            renderWidgets()
             val installed = "v" + currentAppVersion(targetContext).removePrefix("v")
             val changelog = targetContext.assets.open("CHANGELOG.md").bufferedReader().use { parseReleaseNotes(it.readText()) }
             check(changelog[installed]?.isNotBlank() == true) { "Missing release notes for $installed" }

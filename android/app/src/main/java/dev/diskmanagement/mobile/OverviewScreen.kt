@@ -193,6 +193,9 @@ internal fun OverviewScreen(
                 }
             }
 
+            // Keep hardware shortcuts ahead of permission prompts and scan results. Ivan Susendra (vanszas)
+            item(key = "hardware-health") { HardwareHealthCard(telemetry, onRefreshHardware) }
+
             if (!hasAllFilesAccess) {
                 item {
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
@@ -210,7 +213,7 @@ internal fun OverviewScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Android blocks full internal storage scans without All Files Access. Enable it once in Settings, or use Choose Folder (SAF).",
+                            "Choose a folder, or grant access to scan all internal storage.",
                             color = c.muted,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -277,12 +280,11 @@ internal fun OverviewScreen(
 
             // Storage Capacity Hero Card (inverted white card in dark mode matching Windows overview)
             item {
-                val heroInverted = !c.isLight
-                val heroFg = if (heroInverted) Color(0xFF0F171A) else c.fg
-                val heroMuted = if (heroInverted) Color(0xFF526068) else c.muted
-                val heroTrack = if (heroInverted) Color(0xFFE2E8E5) else c.elevated
+                val heroFg = c.fg
+                val heroMuted = c.muted
+                val heroTrack = c.elevated
 
-                BentoCard(modifier = Modifier.fillMaxWidth(), inverted = heroInverted) {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
                     if (volumes.size > 1) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -306,7 +308,7 @@ internal fun OverviewScreen(
                         Text("Storage Capacity", color = heroMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         StatusPill(
                             text = telemetry.rootPath,
-                            bg = if (heroInverted) Color(0xFFEDF2F0) else c.elevated,
+                            bg = c.elevated,
                             fg = heroMuted
                         )
                     }
@@ -392,7 +394,7 @@ internal fun OverviewScreen(
                         ) {
                             OutlinedButton(
                                 onClick = onChooseSafFolder,
-                                border = BorderStroke(1.dp, if (heroInverted) Color(0xFFCFD8D3) else c.border),
+                                border = BorderStroke(1.dp, c.border),
                                 shape = RoundedCornerShape(999.dp)
                             ) {
                                 Text("Browse Folder", color = heroFg, fontSize = 12.sp, maxLines = 1)
@@ -428,8 +430,6 @@ internal fun OverviewScreen(
                     onBrowse = { browseTypes = true },
                     onType = { selectedType = it; browseTypes = true })
             }
-
-            item { HardwareHealthCard(telemetry, onRefreshHardware) }
 
             // Usage Growth Card
             item {

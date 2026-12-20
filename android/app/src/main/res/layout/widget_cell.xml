@@ -1,0 +1,9 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+    android:gravity="center" android:orientation="vertical" android:paddingHorizontal="2dp">
+    <TextView android:id="@+id/metric_label" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" />
+    <TextView android:id="@+id/metric_value" android:layout_width="match_parent" android:layout_height="24dp"
+        android:gravity="center" android:textStyle="bold" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="11sp" android:autoSizeMaxTextSize="21sp" android:autoSizeStepGranularity="1sp" />
+</LinearLayout>

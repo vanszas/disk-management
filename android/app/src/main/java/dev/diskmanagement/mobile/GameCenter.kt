@@ -6,7 +6,18 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +30,7 @@ import org.json.JSONObject
 
 private data class LaunchableGame(val packageName: String, val label: String)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GameCenter() {
     val context = LocalContext.current
@@ -76,94 +88,131 @@ internal fun GameCenter() {
     fun open(intent: Intent) {
         try { context.startActivity(intent) } catch (_: Exception) { message = "This action is not supported on this device." }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Game Center", style = MaterialTheme.typography.headlineMedium)
-        Text(if (manipulation) "Manipulasi · offline only" else "Safe mode")
-        if (message.isNotEmpty()) Text(message)
-        if (selected == null) {
-            Text("Installed games (Android game category). Availability depends on launcher visibility.")
-            if (games.isEmpty()) Text("No categorized launchable games found.")
-            games.sortedByDescending { it.packageName in favorites }.forEach { game ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(game.label, Modifier.weight(1f).clickable {
-                        selected = game
-                        manipulation = false
-                        profileSlot = 0
-                        profileCount = prefs.getInt("count:${game.packageName}", 1).coerceIn(1, 50)
-                        profile = try { GameProfile.parse(JSONObject(prefs.getString("profile:${game.packageName}:0", null) ?: "{}")) } catch (_: Exception) { GameProfile() }
-                    }.padding(8.dp))
-                    TextButton(onClick = {
-                        favorites = if (game.packageName in favorites) favorites - game.packageName else favorites + game.packageName
-                        prefs.edit().putStringSet("favorites", favorites).apply()
-                    }) { Text(if (game.packageName in favorites) "Unpin" else "Pin") }
-                }
+    fun loadProfile(game: LaunchableGame, slot: Int) {
+        profileSlot = slot
+        profile = runCatching {
+            val raw = prefs.getString("profile:${game.packageName}:$slot", null)
+            if (raw == null) GameProfile() else GameProfile.parse(JSONObject(raw))
+        }.getOrDefault(GameProfile())
+        message = ""
+    }
+
+    val c = LocalDmColors.current
+    val libraryState = rememberLazyListState()
+    val game = selected
+    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 14.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.Center) {
+            Text("Game Center", style = MaterialTheme.typography.headlineSmall)
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = if (manipulation) c.warn.copy(alpha = 0.14f) else c.primarySubtle
+            ) {
+                Text(if (manipulation) "Manipulasi: offline only" else "Safe mode",
+                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelLarge, color = c.fg)
             }
-        } else {
-            val game = selected!!
-            TextButton(onClick = { selected = null; manipulation = false }) { Text("← Games") }
-            Text(game.label, style = MaterialTheme.typography.titleLarge)
-            Text(game.packageName)
-            Button(onClick = {
-                val launch = context.packageManager.getLaunchIntentForPackage(game.packageName)
-                if (launch == null) message = "Game is no longer launchable." else open(launch)
-            }) { Text("Launch game") }
-            OutlinedButton(onClick = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${game.packageName}"))) }) { Text("Android app settings") }
-            Text("Graphics profile is a manual advisor. Apply these values inside the game; saving does not change game settings.")
-            Text("Profile ${profileSlot + 1} of $profileCount")
-            Row {
-                TextButton(enabled = profileSlot > 0, onClick = {
-                    profileSlot--
-                    profile = try { GameProfile.parse(JSONObject(prefs.getString("profile:${game.packageName}:$profileSlot", null) ?: "{}")) } catch (_: Exception) { GameProfile() }
-                }) { Text("Previous") }
-                TextButton(enabled = profileSlot + 1 < profileCount, onClick = {
-                    profileSlot++
-                    profile = try { GameProfile.parse(JSONObject(prefs.getString("profile:${game.packageName}:$profileSlot", null) ?: "{}")) } catch (_: Exception) { GameProfile() }
-                }) { Text("Next") }
-                TextButton(enabled = profileCount < 50, onClick = {
-                    val copy = profile.copy(name = (profile.name.take(75) + " copy"))
-                    profileSlot = profileCount
-                    profileCount++
-                    prefs.edit().putInt("count:${game.packageName}", profileCount).apply()
-                    save(copy)
-                }) { Text("Duplicate") }
-            }
-            GameName(profile.name) { save(profile.copy(name = it)) }
-            GameProfile.presets(profile.name).entries.chunked(2).forEach { pair ->
-                Row { pair.forEach { (title, preset) -> TextButton({ save(preset) }, Modifier.weight(1f)) { Text(title) } } }
-            }
-            GameNumber("FPS", profile.fps, 15..240) { save(profile.copy(fps = it)) }
-            GameNumber("Resolution scale %", profile.scalePercent, 25..100) { save(profile.copy(scalePercent = it)) }
-            GameLevel("Texture", profile.texture) { save(profile.copy(texture = it)) }
-            GameLevel("Shadow", profile.shadow) { save(profile.copy(shadow = it)) }
-            GameLevel("Effects", profile.effects) { save(profile.copy(effects = it)) }
-            var more by remember(game.packageName) { mutableStateOf(false) }
-            OutlinedButton({ more = !more }) { Text(if (more) "Hide graphics" else "More graphics (manual)") }
-            if (more) GameProfile.graphics.forEach { (label, choices) ->
-                var expanded by remember { mutableStateOf(false) }
-                Box {
-                    TextButton({ expanded = true }) { Text("$label: ${profile.options[label] ?: "Default"}") }
-                    DropdownMenu(expanded, { expanded = false }) {
-                        (listOf("Default") + choices).forEach { choice ->
-                            DropdownMenuItem(text = { Text(choice) }, onClick = {
-                                save(profile.copy(options = if (choice == "Default") profile.options - label else profile.options + (label to choice)))
-                                expanded = false
-                            })
+        }
+        Spacer(Modifier.height(10.dp))
+        if (game == null) {
+            val sorted = remember(games, favorites) { games.sortedByDescending { it.packageName in favorites } }
+            LazyColumn(state = libraryState, verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)) {
+                if (games.isEmpty()) {
+                    item {
+                        BentoCard(Modifier.fillMaxWidth()) {
+                            Text("No games found", style = MaterialTheme.typography.titleMedium)
+                            Text("Only visible launcher apps marked as games by Android appear here.",
+                                color = c.muted, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    item {
+                        var preview by remember { mutableStateOf(GameProfile()) }
+                        GamePresets(preview, previewOnly = true) { preview = it }
+                    }
+                } else {
+                    item { Text("Library (${games.size})", style = MaterialTheme.typography.titleMedium) }
+                    items(sorted, key = { it.packageName }) { entry ->
+                        val pinned = entry.packageName in favorites
+                        BentoCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open profile") {
+                                selected = entry
+                                manipulation = false
+                                profileCount = prefs.getInt("count:${entry.packageName}", 1).coerceIn(1, 50)
+                                loadProfile(entry, 0)
+                            }.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                GameIdentity(entry, Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    favorites = if (pinned) favorites - entry.packageName else favorites + entry.packageName
+                                    prefs.edit().putStringSet("favorites", favorites).apply()
+                                    if (pinned) {
+                                        val widget = context.getSharedPreferences("health_widget", 0)
+                                        if (widget.getString("game", "") == entry.packageName) {
+                                            widget.edit().remove("game").apply()
+                                            DiskWidgetProvider.refresh(context)
+                                        }
+                                    }
+                                }) { Text(if (pinned) "Unpin" else "Pin") }
+                            }
                         }
                     }
                 }
             }
-            Row {
-                TextButton(onClick = { pendingExport = profile.json().toString(2); exporter.launch("game-profile.json") }) { Text("Export") }
-                TextButton(onClick = { importer.launch(arrayOf("application/json", "text/plain")) }) { Text("Import") }
-                TextButton(onClick = { save(GameProfile()); message = "Profile reset." }) { Text("Reset") }
+        } else {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                BentoCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+                    GameIdentity(game, Modifier.fillMaxWidth())
+                    FlowRow {
+                        TextButton(onClick = { selected = null; manipulation = false; message = "" }) { Text("Library") }
+                        TextButton(onClick = {
+                            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${game.packageName}")))
+                        }) { Text("App settings") }
+                    }
+                }
+                GamePresets(profile, previewOnly = false) { save(it) }
+                key(game.packageName, profileSlot) {
+                    GameGraphics(profile) { save(it) }
+                    BentoCard(Modifier.fillMaxWidth()) {
+                        Text("Profile ${profileSlot + 1} of $profileCount", style = MaterialTheme.typography.titleMedium)
+                        FlowRow {
+                            TextButton(enabled = profileSlot > 0, onClick = { loadProfile(game, profileSlot - 1) }) { Text("Previous") }
+                            TextButton(enabled = profileSlot + 1 < profileCount, onClick = { loadProfile(game, profileSlot + 1) }) { Text("Next") }
+                            TextButton(enabled = profileCount < 50, onClick = {
+                                val copy = profile.copy(name = profile.name.take(75) + " copy")
+                                profileSlot = profileCount
+                                profileCount++
+                                prefs.edit().putInt("count:${game.packageName}", profileCount).apply()
+                                save(copy)
+                            }) { Text("Duplicate") }
+                        }
+                        GameName(profile.name) { save(profile.copy(name = it)) }
+                        FlowRow {
+                            TextButton(onClick = { pendingExport = profile.json().toString(2); exporter.launch("game-profile.json") }) { Text("Export") }
+                            TextButton(onClick = { importer.launch(arrayOf("application/json", "text/plain")) }) { Text("Import") }
+                            TextButton(onClick = { save(GameProfile()); message = "Profile reset." }) { Text("Reset") }
+                        }
+                    }
+                }
+                BentoCard(Modifier.fillMaxWidth()) {
+                    Text("Offline Manipulasi", style = MaterialTheme.typography.titleMedium)
+                    Text("Off by default. Never use online. Advanced actions may break game rules and cause bans. No game files are edited.",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    if (!manipulation) {
+                        OutlinedButton(onClick = { confirmManipulation = true }) { Text("Enable offline Manipulasi") }
+                    } else {
+                        OutlinedButton(onClick = { manipulation = false }) { Text("Disable Manipulasi") }
+                        AdvancedGameControls(game.packageName, profile.fps, profile.scalePercent)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
             }
-            Text("Offline Manipulasi mode is off by default. Online games are prohibited. Advanced actions may violate game rules and cause bans. No game files are edited by this screen.")
-            if (!manipulation) {
-                OutlinedButton(onClick = { confirmManipulation = true }) { Text("Enable offline Manipulasi") }
-            } else {
-                OutlinedButton(onClick = { manipulation = false }) { Text("Disable Manipulasi") }
-                AdvancedGameControls(game.packageName, profile.fps, profile.scalePercent)
-            }
+            if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodyMedium)
+            Button(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp), onClick = {
+                val launch = context.packageManager.getLaunchIntentForPackage(game.packageName)
+                if (launch == null) message = "Game is no longer launchable." else open(launch)
+            }) { Text("Play") }
         }
     }
     if (confirmManipulation) AlertDialog(
@@ -178,19 +227,25 @@ internal fun GameCenter() {
 @Composable
 private fun GameName(value: String, onChange: (String) -> Unit) {
     var input by remember(value) { mutableStateOf(value) }
-    OutlinedTextField(value = input, onValueChange = { input = it; if (it.isNotBlank() && it.length <= 80) onChange(it) }, label = { Text("Profile name") }, singleLine = true)
+    OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = input, onValueChange = { input = it; if (it.isNotBlank() && it.length <= 80) onChange(it) }, label = { Text("Profile name") }, singleLine = true)
 }
 
 @Composable
-private fun GameNumber(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
-    var input by remember(label, value) { mutableStateOf(value.toString()) }
-    OutlinedTextField(value = input, onValueChange = { input = it; it.toIntOrNull()?.takeIf { n -> n in range }?.let(onChange) }, label = { Text("$label (${range.first}–${range.last})") }, singleLine = true)
-}
-
-@Composable
-private fun GameLevel(label: String, value: String, onChange: (String) -> Unit) {
-    Text("$label: $value")
-    GameProfile.levels.filterNot { label == "Texture" && it == "Off" }.chunked(3).forEach { group ->
-        Row { group.forEach { level -> TextButton(onClick = { onChange(level) }) { Text(level) } } }
+private fun GameIdentity(game: LaunchableGame, modifier: Modifier) {
+    val pm = LocalContext.current.packageManager
+    val icon by produceState<ImageBitmap?>(null, game.packageName) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { pm.getApplicationIcon(game.packageName).toBitmap(128, 128).asImageBitmap() }.getOrNull()
+        }
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(44.dp)) {
+            icon?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize()) }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(game.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(game.packageName, style = MaterialTheme.typography.bodySmall, color = LocalDmColors.current.muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }

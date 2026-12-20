@@ -4,8 +4,6 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,11 +27,7 @@ class StorageWatchdogWorker(
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         val telemetry = readDeviceTelemetry(ctx)
-        val manager = AppWidgetManager.getInstance(ctx)
-        val ids = manager.getAppWidgetIds(ComponentName(ctx, DiskWidgetProvider::class.java))
-        if (ids.isNotEmpty()) {
-            ids.forEach { id -> DiskWidgetProvider.updateWidget(ctx, manager, id) }
-        }
+        DiskWidgetProvider.refresh(ctx, scheduled = true)
 
         val prefs = ctx.getSharedPreferences("storage", Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_WATCHDOG_ENABLED, false)) {
