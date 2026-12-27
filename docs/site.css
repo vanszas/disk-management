@@ -39,7 +39,7 @@ p { margin: 0 0 16px; }
 .meta, figcaption { margin: 12px 0 0; font-size: .87rem; color: var(--muted); }
 figure { margin: 0; min-width: 0; }
 figure img { width: 100%; border: 1px solid #3a4a3f; border-radius: 10px; background: var(--surface); }
-.hero figure img { box-shadow: 0 16px 42px #0007; }
+.hero video { display: block; width: 100%; height: auto; border-radius: 10px; background: black; box-shadow: 0 16px 42px #0007; }
 .section { padding-block: clamp(36px, 6vw, 82px); border-bottom: 1px solid var(--line); }
 .feature-grid { grid-template-columns: minmax(0, .9fr) minmax(0, 1fr); }
 .copy p, .copy li, .guide p, .guide li { color: var(--muted); max-width: 70ch; }
@@ -60,6 +60,7 @@ footer { border-block-start: 1px solid var(--line); border-block-end: 0; color: 
   .hero-grid, .feature-grid { grid-template-columns: minmax(0, 1fr); }
   .hero-grid { padding-block: 38px; }
   .hero figure { max-width: 620px; }
+  #tour { scroll-margin-top: 5rem; }
 }
 @media (max-width: 520px) {
   .wrap, .guide { width: calc(100% - 32px); }

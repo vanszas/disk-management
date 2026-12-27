@@ -58,17 +58,19 @@
           <h1>See what’s filling your drive and phone.</h1>
           <p class="lead">DiskManagement is a free disk space analyzer for Windows 10/11 and Android. Scan full drives, preview media safely in Spotlight, reclaim stale caches, and track storage growth over time.</p>
           <div class="actions">
-            <a class="button primary" id="dl-win" href="https://github.com/vanszas/disk-management/releases/latest">Download Windows (.exe)</a>
-            <a class="button" id="dl-apk" href="https://github.com/vanszas/disk-management/releases/latest">Download Android (.apk)</a>
+            <a class="button primary" id="dl-win" href="https://github.com/vanszas/disk-management/releases/download/v0.5.9/disk-management-v0.5.9-windows-x64.exe">Download Windows (.exe)</a>
+            <a class="button" id="dl-apk" href="https://github.com/vanszas/disk-management/releases/download/v0.5.9/disk-management-v0.5.9-android.apk">Download Android (.apk)</a>
             <a class="button" href="guide/">Read the guide</a>
           </div>
-          <p class="meta" id="dl-meta">v0.5.2 · Windows 10/11 portable x64 .exe · Android 8.0+ signed .apk · In-app updates · MIT</p>
+          <p class="meta" id="dl-meta">v0.5.9 · Windows 10/11 portable x64 .exe · Android 8.0+ signed .apk · In-app updates · MIT</p>
         </div>
-        <figure>
-          <a href="screenshots/overview-dark.png">
-            <img src="screenshots/overview-dark.png" alt="DiskManagement overview with free disk space, growth history, and folders sorted by size" width="1280" height="740" fetchpriority="high">
-          </a>
-          <figcaption>Overview with sample data. Select the screenshot to view it at full size.</figcaption>
+        <figure id="tour">
+          <video controls playsinline preload="none" poster="tour.jpg" width="1280" height="720" aria-label="DiskManagement product tour">
+            <source src="tour.mp4" type="video/mp4">
+            <track kind="captions" src="tour.vtt" srclang="en" label="English" default>
+            <a href="tour.mp4">Watch the product tour</a>
+          </video>
+          <figcaption>42-second tour · Windows and Android · Demo data · <a href="screenshots/overview-dark.png">View overview screenshot</a></figcaption>
         </figure>
       </div>
     </section>
@@ -76,7 +78,7 @@
       <div class="wrap feature-grid">
         <div class="copy">
           <h2>Find the folders and cold files using the most space</h2>
-          <p>Scan drives via multithreaded Win32 or fast NTFS <code>$MFT</code> / USN enumeration (when elevated), filter by Cold Files age (<code>&gt;90d</code>, <code>&gt;180d</code>, <code>&gt;365d</code>), export CSV reports, and drill down from a file list or squarified treemap.</p>
+          <p>Search by name, category or extension across List and Treemap. Preview photos and videos in Gallery, or find local AI models by size. Track daily SSD writes on supported Windows drives. Scan drives via multithreaded Win32 or fast NTFS <code>$MFT</code> / USN enumeration (when elevated), filter by Cold Files age (<code>&gt;90d</code>, <code>&gt;180d</code>, <code>&gt;365d</code>), export CSV reports, and drill down from a file list or squarified treemap.</p>
           <a href="guide/#find-large-files">How to find large files and folders</a>
         </div>
         <figure>
@@ -120,7 +122,7 @@
             <p>Choose a home screen widget: Quick Monitor, Device Health, Minimal, Game Booster or Storage Cleaner. Resize it to see more detail, or show just one metric with Minimal.</p>
             <p>Adjust the theme, background opacity and refresh interval in widget settings. Pin a game to launch it from your home screen.</p>
             <div class="actions">
-              <a class="button primary" id="android-apk" href="https://github.com/vanszas/disk-management/releases/latest">Download APK</a>
+              <a class="button primary" id="android-apk" href="https://github.com/vanszas/disk-management/releases/download/v0.5.9/disk-management-v0.5.9-android.apk">Download APK</a>
               <a class="button" href="guide/#android">Android setup guide</a>
             </div>
           </div>

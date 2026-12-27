@@ -769,6 +769,13 @@ internal fun MoreScreen(
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://vanszas.github.io/disk-management/#tour")))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    android.widget.Toast.makeText(context, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }) { Text("Watch product tour (42s)", color = c.primary) }
                             Text(
                                 "github.com/vanszas/disk-management ↗",
                                 color = c.primary,

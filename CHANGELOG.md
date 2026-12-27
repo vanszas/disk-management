@@ -4,6 +4,12 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.5.9] - Windows and Android
+
+- Windows now includes SSD write history, file previews, shared search filters, AI model discovery and archive fixes from versions 0.5.3 through 0.5.8.
+- Android adds a link to the 42-second product tour next to the repository link. The video opens in your browser and uses demo data.
+- The website now includes the tour and direct Windows and Android downloads.
+
 ## [0.5.8] - Windows
 
 - Hardware Health shows dated SSD write history for supported drives. The tray records one SMART reading per day without scanning folders.
