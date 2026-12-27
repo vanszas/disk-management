@@ -1,0 +1,25 @@
+<WindowsPerformanceRecorder Version="1.0">
+  <Profiles>
+    <SystemCollector Id="DiskCollector" Name="DiskManagement disk collector">
+      <BufferSize Value="256" />
+      <Buffers Value="192" />
+    </SystemCollector>
+    <SystemProvider Id="DiskProvider">
+      <Keywords>
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="Loader" />
+        <Keyword Value="DiskIO" />
+        <Keyword Value="DiskIOInit" />
+        <Keyword Value="FileIO" />
+        <Keyword Value="FileIOInit" />
+      </Keywords>
+    </SystemProvider>
+    <Profile Id="DiskManagementWrites.Light.Memory" Name="DiskManagementWrites" Description="Disk and file I/O" LoggingMode="Memory" DetailLevel="Light">
+      <Collectors>
+        <SystemCollectorId Value="DiskCollector">
+          <SystemProviderId Value="DiskProvider" />
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

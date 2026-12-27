@@ -182,14 +182,18 @@ impl SpotlightTarget {
 
 /// Loads a cached Windows Explorer shell thumbnail (`IShellItemImageFactory`) into an `egui::ColorImage`.
 pub fn load_shell_thumbnail(path: &Path, max_w: i32, max_h: i32) -> Option<egui::ColorImage> {
-    load_shell_image(path, max_w.max(32), max_h.max(32), false)
+    load_shell_image(path, max_w.max(32), max_h.max(32), false, false)
+}
+
+pub(super) fn load_gallery_thumbnail(path: &Path) -> Option<egui::ColorImage> {
+    load_shell_image(path, 224, 144, false, true)
 }
 
 pub(super) fn load_shell_icon(path: &Path) -> Option<egui::ColorImage> {
-    load_shell_image(path, 32, 32, true)
+    load_shell_image(path, 32, 32, true, false)
 }
 
-fn load_shell_image(path: &Path, width: i32, height: i32, icon_only: bool) -> Option<egui::ColorImage> {
+fn load_shell_image(path: &Path, width: i32, height: i32, icon_only: bool, bounded: bool) -> Option<egui::ColorImage> {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::{
@@ -220,7 +224,12 @@ fn load_shell_image(path: &Path, width: i32, height: i32, icon_only: bool) -> Op
     let hbmp_wrap = if icon_only {
         unsafe { factory.GetImage(size, SIIGBF_ICONONLY) }.ok()?
     } else {
-        unsafe { factory.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK) }
+        let flags = if bounded {
+            SIIGBF_THUMBNAILONLY
+        } else {
+            SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK
+        };
+        unsafe { factory.GetImage(size, flags) }
             .or_else(|_| unsafe { factory.GetImage(size, SIIGBF_RESIZETOFIT) })
             .ok()?
     };
@@ -248,6 +257,9 @@ fn load_shell_image(path: &Path, width: i32, height: i32, icon_only: bool) -> Op
         )
     };
     if got == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
+        return None;
+    }
+    if bounded && (bmp.bmWidth > width || bmp.bmHeight > height) {
         return None;
     }
     let w = bmp.bmWidth as usize;
@@ -685,6 +697,20 @@ pub fn render_spotlight_overlay(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires local image and H.264 MP4 fixtures and Windows thumbnail providers"]
+    fn native_media_thumbnails_contain_decoded_pixels() {
+        let directory = std::path::PathBuf::from(
+            std::env::var_os("DISKMGMT_MEDIA_FIXTURES").expect("fixture directory"),
+        );
+        for name in ["photo.png", "clip.mp4"] {
+            let thumbnail = super::load_gallery_thumbnail(&directory.join(name))
+                .unwrap_or_else(|| panic!("No thumbnail for {name}"));
+            assert!(thumbnail.size[0] >= 160 && thumbnail.size[1] >= 90, "{name}");
+            assert!(thumbnail.pixels.windows(2).any(|pair| pair[0] != pair[1]), "{name}");
+        }
+    }
+
     use super::*;
 
     #[test]

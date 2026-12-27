@@ -10,6 +10,7 @@ mod storage;
 mod tray;
 mod ui;
 mod updater;
+mod write_history;
 
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,10 @@ fn main() -> eframe::Result<()> {
             let _ = scanner::hardware_health::send_health_report(port);
         }
         return Ok(());
+    }
+
+    if args.get(1).is_some_and(|arg| arg == "--record-disk-writes") {
+        std::process::exit(write_history::record_trace());
     }
 
     if args.iter().any(|a| a == "--mcp") {

@@ -4,6 +4,34 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.5.8] - Windows
+
+- Hardware Health shows dated SSD write history for supported drives. The tray records one SMART reading per day without scanning folders.
+- Investigate Writes captures five minutes of Windows disk and file activity on demand. Administrator approval is required. Open the saved trace in Windows Performance Analyzer to inspect writes by process and path.
+
+## [0.5.7] - Windows
+
+- Disk Usage keeps More actions and the focus bar on the same file while the menu is open.
+- Open previews ZIP contents in the app and hands RAR files to the Windows default archive app.
+- Open in Explorer selects the exact file and reports missing files or Shell errors.
+
+## [0.5.6] - Windows
+
+- Disk Usage List now shows clickable file thumbnails directly in filtered results. Fixed thumbnail requests that could return oversized images and leave Gallery tiles blank.
+
+## [0.5.5] - Windows
+
+- Added a Disk Usage Gallery with photo and video thumbnails and previews for supported files. Gallery keeps the current folder and file filters. Locked items hide their thumbnails.
+
+## [0.5.4] - Windows
+
+- Filter Disk Usage by category or extension and search by file name or path. List and Treemap share the active filters.
+
+## [0.5.3] - Windows
+
+- In Disk Usage, choose **AI models** to find GGUF and SafeTensors files and Ollama manifests and blobs in the scanned folder. See their sizes, open their locations, or move supported files to the Recycle Bin after review.
+- Ollama model stores are protected because several models can share the same files. Remove an installed Ollama model by name with `ollama rm <name>`.
+
 ## [0.5.2] - Windows and Android
 
 - Windows: expand Advanced SMART details independently for each physical drive.

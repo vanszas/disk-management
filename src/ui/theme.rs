@@ -810,7 +810,7 @@ pub fn animated_focus_row(
     add_contents: impl FnOnce(&mut egui::Ui, f32),
 ) -> (egui::Response, bool) {
     let prev_rect = ui.ctx().data_mut(|d| d.get_temp::<Rect>(row_id));
-    let allow_hover = !is_spotlight_active();
+    let allow_hover = !is_spotlight_active() && !egui::Popup::is_any_open(ui.ctx());
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     let hovered = force_hover
         || (allow_hover

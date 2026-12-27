@@ -68,6 +68,9 @@ pub struct PerformanceView {
     health_request: Option<Receiver<Result<HealthReport, String>>>,
     disk_health: Option<Result<HealthReport, String>>,
     sensors: sensors::Sensors,
+    write_history: Option<(Instant, std::io::Result<Vec<crate::write_history::Reading>>)>,
+    write_trace: Option<Receiver<std::io::Result<()>>>,
+    write_trace_status: Option<(String, bool)>,
 }
 
 impl Default for PerformanceView {
@@ -113,6 +116,9 @@ impl Default for PerformanceView {
             health_request: None,
             disk_health: None,
             sensors: Default::default(),
+            write_history: None,
+            write_trace: None,
+            write_trace_status: None,
         }
     }
 }
@@ -440,6 +446,101 @@ impl PerformanceView {
         });
     }
 
+    fn render_write_history(&mut self, ui: &mut egui::Ui) {
+        use crate::write_history;
+
+        if self.sensors.demo {
+            return;
+        }
+        if self.write_history.as_ref().is_none_or(|(checked, _)| {
+            checked.elapsed() >= Duration::from_secs(30)
+        }) {
+            self.write_history = Some((Instant::now(), write_history::load()));
+        }
+        if let Some(request) = &self.write_trace {
+            match request.try_recv() {
+                Ok(result) => {
+                    self.write_trace = None;
+                    self.write_trace_status = Some(match result {
+                        Ok(()) => ("Trace saved. Open the ETL in Windows Performance Analyzer and filter Disk Usage to Write.".into(), false),
+                        Err(error) => (error.to_string(), true),
+                    });
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.write_trace = None;
+                    self.write_trace_status = Some(("Recorder stopped unexpectedly.".into(), true));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.strong("SSD write history");
+            ui.weak("The tray saves one daily reading per supported SSD.");
+            match self.write_history.as_ref().map(|(_, history)| history) {
+                Some(Ok(history)) if !history.is_empty() => {
+                    let mut drives = std::collections::BTreeMap::<_, Vec<_>>::new();
+                    for row in history {
+                        drives.entry(&row.identity).or_default().push(row);
+                    }
+                    for mut rows in drives.into_values() {
+                        rows.sort_by_key(|row| row.date);
+                        let latest = rows.last().expect("drive has readings");
+                        ui.separator();
+                        ui.strong(&latest.name);
+                        ui.label(format!("Last reading {} · {:.2} TB lifetime writes", latest.date, latest.written_tb));
+                        if let Some(wear) = latest.wear {
+                            ui.label(format!("Wear used {wear}%"));
+                        }
+                        for days in [1, 7, 30] {
+                            let text = write_history::delta(&rows, days).map_or_else(
+                                || "Awaiting comparable readings".into(),
+                                |(baseline, gb)| format!("{gb:.2} GB since {}", baseline.date),
+                            );
+                            ui.label(format!("{days}-day window · {text}"));
+                        }
+                    }
+                }
+                Some(Err(error)) => { ui.colored_label(status_warn(), error.to_string()); }
+                _ => { ui.weak("No readings yet. Enable the tray monitor and wait for a supported SMART reading."); }
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(self.write_trace.is_none(), egui::Button::new("Investigate writes")).clicked() {
+                    let (tx, rx) = mpsc::channel();
+                    self.write_trace = Some(rx);
+                    self.write_trace_status = None;
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(write_history::request_trace());
+                        ctx.request_repaint();
+                    });
+                }
+                let directory = write_history::trace_dir();
+                if directory.is_dir() && ui.button("Open traces").clicked() {
+                    if let Err(error) = std::process::Command::new("explorer.exe").arg(directory).spawn() {
+                        self.write_trace_status = Some((error.to_string(), true));
+                    }
+                }
+            });
+            ui.weak("Five-minute capture in memory. Requires administrator approval and saves process names and file paths in a local ETL.");
+            if self.write_trace.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Waiting for approval or recording…");
+                });
+            }
+            if let Some((message, error)) = &self.write_trace_status {
+                if *error {
+                    ui.colored_label(status_warn(), message);
+                } else {
+                    ui.label(message);
+                }
+            }
+        });
+        ui.add_space(8.0);
+    }
+
     fn render_health(&mut self, ui: &mut egui::Ui) {
         self.health_header(ui);
         if let Some(result) = &self.disk_health {
@@ -465,6 +566,7 @@ impl PerformanceView {
             "Drive counters depend on the Windows driver. Missing counters show as unavailable.",
         );
         ui.add_space(8.0);
+        self.render_write_history(ui);
         ui.strong("Live operating conditions");
         card_frame().show(ui, |ui| {
             let ram = self

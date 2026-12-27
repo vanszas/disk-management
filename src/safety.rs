@@ -165,8 +165,27 @@ pub fn is_fast_scan_skip_dir(path: &Path) -> bool {
     cached_env().fast_skip_dirs.iter().any(|d| norm == *d)
 }
 
-/// Classifies a filesystem path into allowlisted cache, user file, or protected Windows/system path.
+fn ollama_model_store(path: &Path) -> bool {
+    let normalized = normalize_path(path);
+    contains_segment_or_ends(&normalized, r"\.ollama\models")
+        || env_norm("OLLAMA_MODELS").is_some_and(|root| dir_matches_or_inside(&normalized, &root))
+}
+
+pub(crate) fn is_ai_model_file(path: &Path) -> bool {
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    ["gguf", "safetensors"].iter().any(|ext| extension.eq_ignore_ascii_case(ext))
+        || (ollama_model_store(path) && (
+            path.file_name().and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("sha256-"))
+            || normalize_path(path).contains(r"\manifests\")
+        ))
+}
+
+/// Classifies a filesystem path as cache, user data, or protected.
 pub fn classify_path_safety(path: &Path) -> PathSafety {
+    if ollama_model_store(path) {
+        return PathSafety::ProtectedSystem("Ollama model store. Remove models using ollama rm <name>.");
+    }
     if crate::storage::user_protected(path, false) {
         return PathSafety::ProtectedSystem("Folder protected by you");
     }
@@ -240,7 +259,6 @@ pub fn classify_path_safety(path: &Path) -> PathSafety {
         r"\.gradle\caches",
         r"\.cache\huggingface",
         r"\.cache\torch",
-        r"\.ollama\models",
     ];
     if KNOWN_CACHE_SUFFIXES
         .iter()

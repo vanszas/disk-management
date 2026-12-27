@@ -92,17 +92,35 @@ pub fn spawn_pick_folder(tx: Sender<ScanMessage>, ctx: egui::Context) {
 }
 
 pub fn open_in_explorer(path: &Path) {
-    if path.is_file() {
-        let _ = Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.display()))
-            .spawn();
-    } else if path.exists() {
-        let _ = Command::new("explorer.exe").arg(path).spawn();
-    } else if let Some(parent) = path.parent() {
-        if parent.exists() {
-            let _ = Command::new("explorer.exe").arg(parent).spawn();
-        }
+    let _ = reveal_in_explorer(path);
+}
+
+pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    let metadata = path.metadata().map_err(|err| format!("{}: {err}", path.display()))?;
+    if metadata.is_dir() {
+        return open_with_default_app(path);
     }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let result = unsafe {
+        let item = ILCreateFromPathW(windows::core::PCWSTR(wide.as_ptr()));
+        if item.is_null() {
+            Err(format!("Explorer could not locate {}", path.display()))
+        } else {
+            let result = SHOpenFolderAndSelectItems(item, None, 0)
+                .map_err(|err| format!("Explorer could not select {}: {err}", path.display()));
+            ILFree(Some(item));
+            result
+        }
+    };
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 pub fn open_with_default_app(path: &Path) -> Result<(), String> {
@@ -276,6 +294,30 @@ where
     Ok((deleted, locked, remaining_bytes))
 }
 
+fn validate_recycle_folder(path: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+
+    let mut folders = vec![path.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for item in std::fs::read_dir(&folder).map_err(|e| format!("Could not inspect {}: {e}", folder.display()))? {
+            let item = item.map_err(|e| format!("Could not inspect {}: {e}", folder.display()))?;
+            let child = item.path();
+            let metadata = std::fs::symlink_metadata(&child)
+                .map_err(|e| format!("Could not inspect {}: {e}", child.display()))?;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(format!("Folder contains a redirected item: {}", child.display()));
+            }
+            if let Some(reason) = crate::safety::classify_path_safety(&child).protected_reason() {
+                return Err(format!("Folder contains a protected item: {} ({reason})", child.display()));
+            }
+            if metadata.is_dir() {
+                folders.push(child);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn move_to_recycle_bin(path: &Path) -> Result<u64, String> {
     if crate::storage::user_protected(path, path.is_dir()) {
         return Err("Path contains protected data".into());
@@ -298,7 +340,8 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<u64, String> {
         return Err(format!("Blocked for safety: {reason}"));
     }
 
-    let size = if path.is_dir() {
+    let size = if metadata.is_dir() {
+        validate_recycle_folder(&canonical)?;
         measure_dir_size(path).0
     } else {
         fs::metadata(path).map(|m| m.len()).unwrap_or(0)

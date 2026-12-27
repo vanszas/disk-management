@@ -276,6 +276,9 @@ impl Samples {
             let owner = n.hWnd as usize;
             std::thread::spawn(move || {
                 if let Ok(report) = crate::scanner::hardware_health::query_health() {
+                    if let Err(error) = crate::write_history::record(&report) {
+                        eprintln!("SSD write history: {error}");
+                    }
                     let _ = tx.send(report);
                 }
                 drop(tx);

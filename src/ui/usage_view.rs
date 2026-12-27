@@ -35,6 +35,8 @@ enum RowAction {
     Recycle,
     Scan,
     Preview,
+    Open,
+    Reveal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,6 +44,7 @@ enum ViewMode {
     #[default]
     List,
     Treemap,
+    Gallery,
     ByType,
 }
 
@@ -61,6 +64,9 @@ pub struct UsageView {
     root_types: Option<TypeStats>,
     folder_types: Option<(PathBuf, TypeStats)>,
     type_query: String,
+    filter_query: String,
+    gallery_images: BTreeMap<PathBuf, Option<egui::TextureHandle>>,
+    gallery_pending: Option<Receiver<Vec<(PathBuf, Option<egui::ColorImage>)>>>,
     overview_type_query: String,
     overview_extension: Option<String>,
     overview_preview: Option<(PathBuf, u64)>,
@@ -80,7 +86,7 @@ pub struct UsageView {
     pending_recycle: Option<(PathBuf, bool)>,
     recycle_acknowledged: bool,
     recycle_pending: Option<(PathBuf, Receiver<crate::models::ScanMessage>)>,
-    recycle_status: Option<(String, bool)>,
+    operation_status: Option<(String, bool)>,
 }
 
 struct Usage {
@@ -91,15 +97,62 @@ struct Usage {
 }
 
 impl UsageView {
+    fn load_gallery_images(
+        &mut self,
+        ctx: &egui::Context,
+        visible_files: &[PathBuf],
+    ) {
+        if let Some(pending) = &self.gallery_pending {
+            match pending.try_recv() {
+                Ok(images) => {
+                    self.gallery_pending = None;
+                    for (path, image) in images {
+                        let texture = image.map(|image| {
+                            ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR)
+                        });
+                        self.gallery_images.insert(path, texture);
+                    }
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => self.gallery_pending = None,
+            }
+        }
+        if self.gallery_images.len() > 128 {
+            self.gallery_images.retain(|path, _| visible_files.contains(path));
+        }
+        let missing: Vec<_> = visible_files.iter()
+            .filter(|path| !self.gallery_images.contains_key(*path))
+            .take(8)
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.gallery_pending = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let images = missing.into_iter()
+                .map(|path| {
+                    let image = super::preview::load_gallery_thumbnail(&path);
+                    (path, image)
+                })
+                .collect();
+            let _ = tx.send(images);
+            ctx.request_repaint();
+        });
+    }
+
     fn request_recycle(&mut self, path: &Path, folder: bool) {
         if self.pending_recycle.is_some() || self.recycle_pending.is_some() {
             return;
         }
         let safety = crate::safety::classify_path_safety(path);
         if let Some(reason) = safety.protected_reason() {
-            self.recycle_status = Some((format!("Protected: {reason}"), false));
+            self.operation_status = Some((format!("Protected: {reason}"), false));
         } else if crate::storage::user_protected(path, folder) {
-            self.recycle_status = Some(("This folder contains a protected path.".into(), false));
+            self.operation_status = Some(("This folder contains a protected path.".into(), false));
         } else {
             self.recycle_acknowledged = false;
             self.pending_recycle = Some((path.to_owned(), folder));
@@ -123,6 +176,8 @@ impl UsageView {
     }
 
     pub fn invalidate(&mut self) {
+        self.gallery_images.clear();
+        self.gallery_pending = None;
         self.scope = None;
     }
 
@@ -209,6 +264,8 @@ impl UsageView {
     }
 
     pub fn prune_deleted_path(&mut self, removed_path: &Path) {
+        self.gallery_images.retain(|path, _| !path.starts_with(removed_path));
+        self.gallery_pending = None;
         if let Some(ref mut dataset) = self.data {
             self.root_types = None;
             self.folder_types = None;
@@ -471,12 +528,12 @@ impl UsageView {
                     if let Some(removed_path) = removed {
                         self.prune_deleted_path(&removed_path);
                     }
-                    self.recycle_status = Some((message, ok));
+                    self.operation_status = Some((message, ok));
                 }
                 Ok(_) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.recycle_pending = None;
-                    self.recycle_status = Some(("Recycle worker stopped.".into(), false));
+                    self.operation_status = Some(("Recycle worker stopped.".into(), false));
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -497,7 +554,7 @@ impl UsageView {
                     }
                     self.root_types = None;
                     self.folder_types = None;
-                    self.recycle_status = Some((format!(
+                    self.operation_status = Some((format!(
                         "Moved {} items to Recycle Bin. {} skipped.{}",
                         removed.len(), errors.len(),
                         errors.first().map(|error| format!(" {error}")).unwrap_or_default()
@@ -506,7 +563,7 @@ impl UsageView {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.batch_recycle = None;
-                    self.recycle_status = Some(("Recycle worker stopped.".into(), false));
+                    self.operation_status = Some(("Recycle worker stopped.".into(), false));
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ui.horizontal(|ui| { ui.spinner(); ui.label("Moving selected items to Recycle Bin…"); });
@@ -703,6 +760,7 @@ impl UsageView {
                 ""
             }
         ));
+        let previous_filter = (self.kind.clone(), self.search.clone());
         ui.horizontal_wrapped(|ui| {
             if self.mode != ViewMode::ByType {
                 let input = ui.add(
@@ -725,17 +783,23 @@ impl UsageView {
                 }
                 egui::ComboBox::from_id_salt("usage_file_type")
                     .width(125.)
-                    .selected_text(match self.kind.as_deref() {
-                        Some("") => "No extension".into(),
-                        Some(ext) => format!(".{ext}"),
-                        None => "All types".into(),
-                    })
+                    .selected_text(filter_label(self.kind.as_deref()))
                     .show_ui(ui, |ui| {
-                        refresh |= ui
-                            .selectable_value(&mut self.kind, None, "All types")
-                            .changed();
+                        ui.add(egui::TextEdit::singleline(&mut self.filter_query)
+                            .hint_text("Search categories or extensions"));
+                        let query = self.filter_query.trim().to_lowercase();
+                        refresh |= ui.selectable_value(&mut self.kind, None, "All types").changed();
+                        egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                            for (key, label, _) in CATEGORIES {
+                                if label.to_lowercase().contains(&query) {
+                                    refresh |= ui.selectable_value(&mut self.kind, Some((*key).into()), *label).changed();
+                                }
+                            }
                         for stat in stats {
                             let kind = extension_key(stat);
+                            if !filter_label(Some(kind)).to_lowercase().contains(&query) {
+                                continue;
+                            }
                             refresh |= ui
                                 .selectable_value(
                                     &mut self.kind,
@@ -744,10 +808,11 @@ impl UsageView {
                                 )
                                 .changed();
                         }
+                        });
                     });
             }
             if let Some(mode) = view_mode_toggle(ui, self.mode) {
-                if in_type_view || mode == ViewMode::ByType {
+                if self.mode == ViewMode::ByType || mode == ViewMode::ByType {
                     restore_view = Some(mode);
                 } else {
                     self.mode = mode;
@@ -757,13 +822,17 @@ impl UsageView {
                 self.pending_recycle = None;
             }
         });
+        if previous_filter.0 != self.kind || previous_filter.1 != self.search {
+            self.selection.clear();
+            self.selecting = false;
+        }
         if in_type_view {
             ui.horizontal_wrapped(|ui| {
                 if super::theme::row_btn(ui, "Back to folder", super::theme::BtnStyle::Secondary, true).clicked() {
                     restore_view = Some(self.browse_mode);
                 }
                 if let Some(extension) = &self.kind {
-                    ui.weak(if extension.is_empty() { "No extension".to_owned() } else { format!(".{extension}") });
+                    ui.weak(filter_label(Some(extension)));
                 }
             });
         }
@@ -789,6 +858,9 @@ impl UsageView {
                     ui.colored_label(super::theme::status_warn(), "This moves the entire folder and everything inside it, including items outside the current filter. Apps using this folder may stop working.");
                     ui.checkbox(&mut self.recycle_acknowledged, "I understand this removes all folder contents");
                 }
+                if !is_folder && crate::safety::is_ai_model_file(&target_path) {
+                    ui.colored_label(super::theme::status_warn(), "Apps that use this model may stop loading it.");
+                }
                 ui.weak("You can restore this item from the Recycle Bin. Moving it there may not free disk space immediately.");
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
@@ -809,7 +881,7 @@ impl UsageView {
             if confirm {
                 let (tx, rx) = mpsc::channel();
                 self.recycle_pending = Some((target_path.clone(), rx));
-                self.recycle_status = None;
+                self.operation_status = None;
                 crate::actions::spawn_recycle_path(target_path, is_folder, tx, ui.ctx().clone());
             }
         } else if let Some((ref path, _)) = self.recycle_pending {
@@ -819,7 +891,7 @@ impl UsageView {
                     .color(super::theme::text_muted()),
             );
             ui.add_space(4.0);
-        } else if let Some((ref msg, ok)) = self.recycle_status.clone() {
+        } else if let Some((ref msg, ok)) = self.operation_status.clone() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new(msg)
@@ -832,7 +904,7 @@ impl UsageView {
                 );
                 if super::theme::row_btn(ui, "Dismiss", super::theme::BtnStyle::Ghost, true).clicked()
                 {
-                    self.recycle_status = None;
+                    self.operation_status = None;
                 }
             });
             ui.add_space(4.0);
@@ -934,6 +1006,9 @@ impl UsageView {
                         ui.label(format!("{}: {}", if *folder { "Folder" } else { "File" }, path.display()));
                     }
                 });
+                if self.selection.keys().any(|path| crate::safety::is_ai_model_file(path)) {
+                    ui.colored_label(super::theme::status_warn(), "Apps that use these models may stop loading them.");
+                }
                 ui.weak("Protected Windows files and profile folders cannot be moved to the Recycle Bin.");
                 ui.checkbox(&mut self.batch_acknowledged, "I reviewed the selected paths");
                 ui.horizontal_wrapped(|ui| (
@@ -960,9 +1035,12 @@ impl UsageView {
         }
         let pointer_moved = ui.input(|i| i.pointer.delta().length_sq() > 0.1);
 
+        let mut menu_target = None;
+        let popup_open = egui::Popup::is_any_open(ui.ctx());
         let mut next_hovered: Option<(String, u64, PathBuf, bool)> = None;
         match self.mode {
             ViewMode::List => {
+                let mut visible_files = Vec::new();
                 egui::ScrollArea::vertical()
                     .id_salt(("usage_rows", self.page))
                     .auto_shrink([false, false])
@@ -975,7 +1053,7 @@ impl UsageView {
                         let wide_row = row_w >= 580.0;
                         let size_w = 128.0;
                         let act_w = 210.0;
-                        let name_w = (row_w - size_w - act_w - 20.0 - spacing * 3.0).max(120.0);
+                        let name_w = (row_w - size_w - act_w - 88.0 - spacing * 3.0).max(120.0);
 
                         for (row_idx, (path, bytes, folder)) in rows.iter().enumerate() {
                             ui.push_id(path, |ui| {
@@ -1000,18 +1078,28 @@ impl UsageView {
                                 let mut checked = self.selection.contains_key(path);
                                 let protection = crate::safety::classify_path_safety(path).protected_reason();
                                 let locked = !*folder && super::zip_tools::is_vault(path);
+                                let thumbnail = if *folder || locked {
+                                    None
+                                } else {
+                                    self.gallery_images.get(path).and_then(Option::as_ref)
+                                };
                                 let available = enabled && protection.is_none();
+                                let mut menu_open = false;
                                 let (row_resp, row_hovered) = super::theme::animated_focus_row(
                                     ui,
                                     row_id,
                                     base_fill,
-                                    force_hover,
+                                    force_hover || (popup_open && self.hovered_row.as_ref()
+                                        .is_some_and(|(_, _, target, _)| target == path)),
                                     |ui, t| {
                                         if wide_row {
                                             ui.horizontal_top(|ui| {
                                                 if selection_checkbox(ui, &mut checked, available, &relative) {
                                                     update_selection(&mut self.selection, path, *folder, checked);
                                                     self.selecting = true;
+                                                }
+                                                if !*folder && !locked && list_thumbnail(ui, thumbnail, path) {
+                                                    action = UsageAction::Preview(path.clone(), *bytes, false);
                                                 }
                                                 ui.allocate_ui_with_layout(
                                                     egui::vec2(name_w, 28.0),
@@ -1086,7 +1174,8 @@ impl UsageView {
                                                     |ui| {
                                                         ui.set_min_width(act_w);
                                                         ui.set_max_width(act_w);
-                                                        match file_actions(ui, path, *folder, enabled, true) {
+                                                        let row_action = file_actions(ui, path, *folder, enabled, true, &mut menu_open);
+                                                        match row_action {
                                                             RowAction::Drill => next_folder = Some(path.clone()),
                                                             RowAction::Scan => {
                                                                 action = UsageAction::ScanFolder(path.clone());
@@ -1101,6 +1190,9 @@ impl UsageView {
                                                             }
                                                             RowAction::Archive => action = UsageAction::Archive(path.clone(), *folder),
                                                             RowAction::Lock => action = UsageAction::Lock(path.clone(), *folder),
+                                                            RowAction::Open | RowAction::Reveal => {
+                                                                self.operation_status = open_usage_item(path, row_action).err().map(|err| (err, false));
+                                                            }
                                                             RowAction::None => {}
                                                         }
                                                     },
@@ -1114,6 +1206,9 @@ impl UsageView {
                                                     if selection_checkbox(ui, &mut checked, available, &relative) {
                                                         update_selection(&mut self.selection, path, *folder, checked);
                                                         self.selecting = true;
+                                                    }
+                                                    if !*folder && !locked && list_thumbnail(ui, thumbnail, path) {
+                                                        action = UsageAction::Preview(path.clone(), *bytes, false);
                                                     }
 
                                                         if let Some(reason) = protection {
@@ -1131,7 +1226,8 @@ impl UsageView {
                                                 });
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(format_bytes(*bytes));
-                                                    match file_actions(ui, path, *folder, enabled, false) {
+                                                    let row_action = file_actions(ui, path, *folder, enabled, false, &mut menu_open);
+                                                        match row_action {
                                                         RowAction::Drill => next_folder = Some(path.clone()),
                                                         RowAction::Scan => {
                                                             action = UsageAction::ScanFolder(path.clone());
@@ -1146,6 +1242,9 @@ impl UsageView {
                                                             }
                                                             RowAction::Archive => action = UsageAction::Archive(path.clone(), *folder),
                                                             RowAction::Lock => action = UsageAction::Lock(path.clone(), *folder),
+                                                            RowAction::Open | RowAction::Reveal => {
+                                                                self.operation_status = open_usage_item(path, row_action).err().map(|err| (err, false));
+                                                            }
                                                         RowAction::None => {}
                                                     }
                                                 });
@@ -1154,14 +1253,19 @@ impl UsageView {
                                         }
                                     },
                                 );
+                                if !*folder && !locked && ui.is_rect_visible(row_resp.rect) {
+                                    visible_files.push(path.clone());
+                                }
                                 let right_click = !delete_prompt_active
                                     && ui.rect_contains_pointer(row_resp.rect)
                                     && ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Secondary));
                                 let menu = egui::Popup::context_menu(&row_resp)
                                     .open_memory(right_click.then_some(egui::SetOpenCommand::Bool(true)))
                                     .show(|ui| usage_row_menu(ui, path, *folder, enabled));
+                                menu_open |= menu.is_some();
                                 if let Some(menu) = menu {
-                                    match menu.inner {
+                                    let row_action = menu.inner;
+                                    match row_action {
                                         RowAction::Scan => action = UsageAction::ScanFolder(path.clone()),
                                         RowAction::Recycle => recycle_request = Some((path.clone(), *folder)),
                                         RowAction::Preview => action = UsageAction::Preview(path.clone(), *bytes, *folder),
@@ -1173,14 +1277,23 @@ impl UsageView {
                                                             }
                                                             RowAction::Archive => action = UsageAction::Archive(path.clone(), *folder),
                                                             RowAction::Lock => action = UsageAction::Lock(path.clone(), *folder),
+                                                            RowAction::Open | RowAction::Reveal => {
+                                                                self.operation_status = open_usage_item(path, row_action).err().map(|err| (err, false));
+                                                            }
                                         _ => {}
                                     }
                                 }
-                                if !spotlight_active && row_hovered {
-                                    if !key_nav_used && (pointer_moved || self.focused_row.is_none()) {
+                                if !spotlight_active && (menu_open || row_hovered) {
+                                    let target = (relative, *bytes, path.clone(), *folder);
+                                    if menu_open {
+                                        menu_target = Some(target);
                                         self.focused_row = Some(row_idx);
+                                    } else {
+                                        if !key_nav_used && (pointer_moved || self.focused_row.is_none()) {
+                                            self.focused_row = Some(row_idx);
+                                        }
+                                        next_hovered = Some(target);
                                     }
-                                    next_hovered = Some((relative, *bytes, path.clone(), *folder));
                                 }
                                 if scroll_to_focused && self.focused_row == Some(row_idx) {
                                     row_resp.scroll_to_me(Some(egui::Align::Center));
@@ -1196,6 +1309,7 @@ impl UsageView {
                             ));
                         }
                     });
+                self.load_gallery_images(ui.ctx(), &visible_files);
             }
             ViewMode::Treemap => {
                 let tm = treemap::render(
@@ -1235,6 +1349,91 @@ impl UsageView {
                     ));
                 }
             }
+            ViewMode::Gallery => {
+                let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(1.0);
+                let gap = ui.spacing().item_spacing.x;
+                let columns = ((width + gap) / (156.0 + gap)).floor().clamp(1.0, 8.0) as usize;
+                let tile_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(1.0);
+                let mut visible_files = Vec::new();
+                if usage.rows.is_empty() {
+                    ui.weak("No matching files in this saved scan.");
+                }
+                egui::ScrollArea::vertical().id_salt(("usage_gallery", &self.folder))
+                    .show_rows(ui, 130.0, usage.rows.len().div_ceil(columns), |ui, visible| {
+                        for row in visible {
+                            let start = row * columns;
+                            let end = (start + columns).min(usage.rows.len());
+                            let (row_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(width, 130.0), egui::Sense::hover(),
+                            );
+                            for (column, (path, bytes, folder)) in usage.rows[start..end].iter().enumerate() {
+                                let locked = !*folder && super::zip_tools::is_vault(path);
+                                if !*folder && !locked {
+                                    visible_files.push(path.clone());
+                                }
+                                let label = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                                let rect = egui::Rect::from_min_size(
+                                    row_rect.min + egui::vec2(column as f32 * (tile_width + gap), 0.0),
+                                    egui::vec2(tile_width, 130.0),
+                                );
+                                let response = ui.interact(rect, ui.make_persistent_id(path), egui::Sense::click());
+                                response.widget_info(|| egui::WidgetInfo::labeled(
+                                    egui::Role::Button, true, label.as_ref(),
+                                ));
+                                let fill = if response.hovered() || response.has_focus() {
+                                    ui.visuals().widgets.hovered.bg_fill
+                                } else {
+                                    super::theme::row_even()
+                                };
+                                let painter = ui.painter().with_clip_rect(rect);
+                                painter.rect_filled(rect, 8.0, fill);
+                                let image_area = egui::Rect::from_center_size(
+                                    egui::pos2(rect.center().x, rect.top() + 46.0),
+                                    egui::vec2((tile_width - 14.0).max(1.0), 76.0),
+                                );
+                                let texture = if *folder || locked {
+                                    None
+                                } else {
+                                    self.gallery_images.get(path).and_then(Option::as_ref)
+                                };
+                                let font = egui::TextStyle::Body.resolve(ui.style());
+                                let muted = ui.visuals().weak_text_color();
+                                if let Some(texture) = texture {
+                                    let size = texture.size_vec2();
+                                    let scale = (image_area.width() / size.x).min(image_area.height() / size.y).min(1.0);
+                                    painter.image(
+                                        texture.id(), egui::Rect::from_center_size(image_area.center(), size * scale),
+                                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else {
+                                    let placeholder = if *folder { "Folder" } else if locked { "Locked" } else { "File" };
+                                    painter.text(image_area.center(), egui::Align2::CENTER_CENTER, placeholder, font.clone(), muted);
+                                }
+                                let color = ui.visuals().text_color();
+                                let mut name = egui::text::LayoutJob::simple(
+                                    label.into_owned(), font.clone(), color, image_area.width(),
+                                );
+                                name.wrap.max_rows = 1;
+                                let name = painter.layout_job(name);
+                                let name_pos = egui::pos2(rect.center().x - name.size().x / 2.0, rect.top() + 88.0);
+                                painter.galley(name_pos, name, color);
+                                painter.text(
+                                    egui::pos2(rect.center().x, rect.top() + 110.0),
+                                    egui::Align2::CENTER_TOP, format_bytes(*bytes), font, muted,
+                                );
+                                if response.on_hover_text(path.display().to_string()).clicked() {
+                                    if *folder {
+                                        next_folder = Some(path.clone());
+                                    } else {
+                                        action = UsageAction::Preview(path.clone(), *bytes, false);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                self.load_gallery_images(ui.ctx(), &visible_files);
+            }
             ViewMode::ByType => {
                 ui.horizontal_wrapped(|ui| {
                     type_search(ui, &mut self.type_query);
@@ -1271,7 +1470,7 @@ impl UsageView {
             refresh |= self.unfilter(mode);
             ui.ctx().request_repaint();
         }
-        self.hovered_row = next_hovered;
+        self.hovered_row = menu_target.or(next_hovered);
         if let Some(folder) = next_folder {
             self.selection.clear();
             self.selecting = false;
@@ -1330,6 +1529,32 @@ pub(super) fn step_focus_index(current: Option<usize>, len: usize, delta: isize)
     Some(next)
 }
 
+fn list_thumbnail(ui: &mut egui::Ui, texture: Option<&egui::TextureHandle>, path: &Path) -> bool {
+    let size = egui::vec2(60.0, 38.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Preview file"));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 4.0, super::theme::row_odd());
+        if let Some(texture) = texture {
+            let source = texture.size_vec2();
+            let scale = (size.x / source.x).min(size.y / source.y);
+            painter.image(
+                texture.id(),
+                egui::Rect::from_center_size(rect.center(), source * scale),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        } else {
+            let label = path.extension().and_then(|ext| ext.to_str())
+                .filter(|ext| ext.chars().count() <= 6).unwrap_or("File");
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, label,
+                egui::TextStyle::Small.resolve(ui.style()), ui.visuals().weak_text_color());
+        }
+    }
+    response.on_hover_text("Preview file").clicked()
+}
+
 fn view_mode_toggle(ui: &mut egui::Ui, mode: ViewMode) -> Option<ViewMode> {
     let mut selected = None;
     let c = super::theme::colors();
@@ -1344,6 +1569,7 @@ fn view_mode_toggle(ui: &mut egui::Ui, mode: ViewMode) -> Option<ViewMode> {
                 for (target, label) in [
                     (ViewMode::List, "List"),
                     (ViewMode::Treemap, "Treemap"),
+                    (ViewMode::Gallery, "Gallery"),
                     (ViewMode::ByType, "By Type"),
                 ] {
                     let active = mode == target;
@@ -1356,6 +1582,7 @@ fn view_mode_toggle(ui: &mut egui::Ui, mode: ViewMode) -> Option<ViewMode> {
                         .on_hover_text(match target {
                             ViewMode::List => "Show folders and files as a sorted size list",
                             ViewMode::Treemap => "Show proportional squarified treemap tiles",
+                            ViewMode::Gallery => "Browse file thumbnails and open previews",
                             ViewMode::ByType => "Show total size and share grouped by file extension",
                         })
                         .clicked()
@@ -1395,6 +1622,27 @@ fn clickable_folder(ui: &mut egui::Ui, label: &str, full_path: &Path, focused: b
 }
 
 const TYPE_ROW_HEIGHT: f32 = 39.0;
+
+const AI_MODELS_FILTER: &str = ":ai-models";
+const CATEGORIES: &[(&str, &str, &str)] = &[
+    (":images", "Images", "jpg jpeg png gif webp avif heic heif bmp tiff svg dng ico"),
+    (":videos", "Videos", "mp4 mkv mov avi webm m4v wmv mpg mpeg 3gp ts"),
+    (":audio", "Audio", "mp3 wav flac aac m4a ogg opus wma aiff"),
+    (":documents", "Documents", "pdf doc docx xls xlsx ppt pptx txt md csv rtf odt ods odp epub"),
+    (":archives", "Archives", "zip rar 7z tar gz bz2 xz zst tgz"),
+    (":apps", "Apps & installers", "exe msi msix appx apk dll"),
+    (AI_MODELS_FILTER, "AI models", ""),
+];
+
+fn filter_label(filter: Option<&str>) -> String {
+    match filter {
+        None => "All types".into(),
+        Some("") => "No extension".into(),
+        Some(key) => CATEGORIES.iter().find(|category| category.0 == key)
+            .map_or_else(|| format!(".{key}"), |category| category.1.into()),
+    }
+}
+
 
 fn extension_key(stat: &ExtensionStat) -> &str {
     stat.ext.strip_prefix('.').unwrap_or("")
@@ -1514,30 +1762,6 @@ fn clickable_file(ui: &mut egui::Ui, label: &str, full_path: &Path, focused: boo
         .clicked()
 }
 
-fn validate_batch_folder(path: &Path) -> Result<(), String> {
-    use std::os::windows::fs::MetadataExt;
-
-    let mut folders = vec![path.to_owned()];
-    while let Some(folder) = folders.pop() {
-        for item in std::fs::read_dir(&folder).map_err(|e| format!("Could not inspect {}: {e}", folder.display()))? {
-            let item = item.map_err(|e| format!("Could not inspect {}: {e}", folder.display()))?;
-            let child = item.path();
-            let metadata = std::fs::symlink_metadata(&child)
-                .map_err(|e| format!("Could not inspect {}: {e}", child.display()))?;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err(format!("Folder contains a redirected item: {}", child.display()));
-            }
-            if let Some(reason) = crate::safety::classify_path_safety(&child).protected_reason() {
-                return Err(format!("Folder contains a protected item: {} ({reason})", child.display()));
-            }
-            if metadata.is_dir() {
-                folders.push(child);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn recycle_selected(items: BTreeMap<PathBuf, bool>) -> (Vec<PathBuf>, Vec<String>) {
     let mut removed = Vec::new();
     let mut errors = Vec::new();
@@ -1547,8 +1771,7 @@ fn recycle_selected(items: BTreeMap<PathBuf, bool>) -> (Vec<PathBuf>, Vec<String
         } else if crate::safety::classify_path_safety(&path).protected_reason().is_some() {
             Err("Protected item.".into())
         } else {
-            (if folder { validate_batch_folder(&path) } else { Ok(()) })
-                .and_then(|()| crate::actions::move_to_recycle_bin(&path))
+            crate::actions::move_to_recycle_bin(&path)
         };
         match result {
             Ok(_) => removed.push(path),
@@ -1581,7 +1804,13 @@ fn summarize(
             continue;
         };
         if filter.is_some_and(|filter| {
+            if filter == AI_MODELS_FILTER {
+                return !crate::safety::is_ai_model_file(path);
+            }
             let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+            if let Some((_, _, extensions)) = CATEGORIES.iter().find(|category| category.0 == filter) {
+                return !extensions.split_ascii_whitespace().any(|candidate| extension.eq_ignore_ascii_case(candidate));
+            }
             !extension.eq_ignore_ascii_case(filter) && (extension.is_ascii() || extension.to_lowercase() != filter)
         }) || (!search.is_empty() && !relative.to_string_lossy().to_lowercase().contains(search)) {
             continue;
@@ -1745,6 +1974,83 @@ mod tests {
     }
 
     #[test]
+    fn disk_usage_shows_thumbnails_in_list_and_gallery() {
+        let root = PathBuf::from(r"C:\dm-gallery");
+        let image = root.join("photo.jpg");
+        let video = root.join("clip.mp4");
+        let vault = root.join("private.dmlock");
+        for width in [260.0, 900.0] {
+            let ctx = egui::Context::default();
+            let mut view = UsageView::default();
+            view.load_demo_data(
+                root.clone(),
+                root.clone(),
+                vec![],
+                vec![(image.clone(), 20, false), (video.clone(), 10, false), (vault.clone(), 5, false)],
+                vec![],
+                35,
+                3,
+            );
+            view.mode = ViewMode::Gallery;
+            let texture = ctx.load_texture(
+                "fixture-thumbnail",
+                egui::ColorImage::filled([96, 54], egui::Color32::BLUE),
+                egui::TextureOptions::LINEAR,
+            );
+            let texture_id = texture.id();
+            view.gallery_images.insert(image.clone(), Some(texture));
+            view.gallery_images.insert(video.clone(), None);
+
+            let frame = |view: &mut UsageView, events| {
+                let mut action = UsageAction::None;
+                let mut output = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0))),
+                    events,
+                    ..Default::default()
+                }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| { action = view.render(ui, &root, true, "Scan", true, false); });
+                });
+                output.textures_delta.clear();
+                (output, action)
+            };
+            let (output, _) = frame(&mut view, vec![]);
+            let find_label = |name| {
+                output.shapes.iter().rev().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == name => {
+                        let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
+                        assert!(shape.clip_rect.expand(1.0).contains_rect(bounds), "{name} at {width}");
+                        Some(bounds.center())
+                    }
+                    _ => None,
+                }).expect("visible gallery label")
+            };
+            let pos = find_label("photo.jpg");
+            let video_label = find_label("clip.mp4");
+            find_label("Locked");
+            if width < 300.0 {
+                assert!((video_label.y - pos.y).abs() > 100.0, "{width}: {pos:?}, {video_label:?}");
+            } else {
+                assert!((video_label.y - pos.y).abs() < 25.0, "{width}: {pos:?}, {video_label:?}");
+                assert!((video_label.x - pos.x).abs() > 100.0);
+            }
+            assert!(view.gallery_pending.is_none());
+            let button = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut view, vec![egui::Event::PointerMoved(pos), button(true)]);
+            let (_, action) = frame(&mut view, vec![button(false)]);
+            assert_eq!(action, UsageAction::Preview(image.clone(), 20, false));
+            view.mode = ViewMode::List;
+            let (list, _) = frame(&mut view, vec![]);
+            assert!(list.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) => mesh.texture_id == texture_id,
+                _ => false,
+            }), "file thumbnail in List at {width}px");
+            assert!(view.gallery_pending.is_none());
+        }
+    }
+
+    #[test]
     fn overview_and_by_type_rows_open_exact_files_at_compact_and_wide_widths() {
         let root = PathBuf::from(r"C:\dm-type-click");
         let photo = root.join("folder").join("photo.JPG");
@@ -1899,9 +2205,10 @@ mod tests {
     fn right_click_on_folder_name_opens_the_row_actions() {
         let root = PathBuf::from(r"C:\DiskManagementTest");
         let folder = root.join("Right-click target");
+        let other = root.join("Other folder");
         let mut view = UsageView::default();
         view.load_demo_data(
-            root.clone(), root.clone(), vec![], vec![(folder, 100, true)], vec![], 100, 1,
+            root.clone(), root.clone(), vec![], vec![(folder.clone(), 100, true), (other, 50, true)], vec![], 150, 2,
         );
         let ctx = egui::Context::default();
         let mut frame = |events| {
@@ -1913,7 +2220,7 @@ mod tests {
                 ..Default::default()
             }, |ui| { view.render(ui, &root, true, "Scan", true, false); });
             output.textures_delta.clear();
-            output
+            (output, view.hovered_row.as_ref().map(|(_, _, path, _)| path.clone()))
         };
         let locate = |output: &egui::FullOutput, text| {
             output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1923,13 +2230,16 @@ mod tests {
                 _ => None,
             })
         };
-        let pos = locate(&frame(vec![]), "Right-click target").unwrap();
+        let initial = frame(vec![]).0;
+        let other_pos = locate(&initial, "Other folder").unwrap();
+        let pos = locate(&initial, "Right-click target").unwrap();
         let right = |pressed| egui::Event::PointerButton {
             pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE,
         };
         frame(vec![egui::Event::PointerMoved(pos), right(true)]);
         frame(vec![right(false)]);
-        let menu = frame(vec![]);
+        let (menu, focused) = frame(vec![egui::Event::PointerMoved(other_pos)]);
+        assert_eq!(focused.as_ref(), Some(&folder));
         for label in ["Select / Deselect", "Create ZIP…", "Scan this folder", "Open in Explorer", "Delete folder…", "Copy path"] {
             assert!(locate(&menu, label).is_some(), "{label} missing from right-click menu");
         }
@@ -1939,7 +2249,7 @@ mod tests {
         };
         frame(vec![egui::Event::PointerMoved(pos), click(true)]);
         frame(vec![click(false)]);
-        assert!(locate(&frame(vec![]), "Trash selected (1)").is_some());
+        assert!(locate(&frame(vec![]).0, "Trash selected (1)").is_some());
 
     }
 
@@ -1997,6 +2307,23 @@ mod tests {
     }
 
     #[test]
+    fn ai_filter_lists_nested_model_files_by_size() {
+        let root = PathBuf::from("drive");
+        let gguf = root.join("LM Studio/Llama-3.GGUF");
+        let tensor = root.join("models/Qwen/model.safetensors");
+        let blob = root.join(".ollama/models/blobs/sha256-abcd");
+        let mut capture = crate::scanner::growth::Capture::default();
+        capture.files = [
+            (gguf.clone(), 20), (tensor.clone(), 10), (blob.clone(), 15),
+            (root.join("projects/model.py"), 30),
+        ].into_iter().collect();
+        let usage = summarize(&capture, &root, "", Some(AI_MODELS_FILTER));
+        assert_eq!(usage.rows, vec![(gguf, 20, false), (blob.clone(), 15, false), (tensor, 10, false)]);
+        assert_eq!(usage.bytes, 45);
+        assert!(crate::safety::classify_path_safety(&blob).protected_reason().is_some());
+    }
+
+    #[test]
     fn extension_filter_lists_nested_files_and_keeps_all_pages() {
         let root = PathBuf::from(r"C:\dm-types");
         let mut files: BTreeMap<_, _> = (0..101)
@@ -2005,6 +2332,10 @@ mod tests {
         files.insert(root.join("photos").join("photo.jpg.txt"), 1);
         files.insert(root.join("photos").join("README"), 2);
         let capture = growth::Capture { files, skipped: 0, free_bytes: None };
+        let images = summarize(&capture, &root, "100", Some(":images"));
+        assert_eq!(images.rows, vec![(root.join("photos").join("100.JPG"), 5, false)]);
+        let documents = summarize(&capture, &root, "photos", Some(":documents"));
+        assert_eq!(documents.rows, vec![(root.join("photos").join("photo.jpg.txt"), 1, false)]);
         let jpg = summarize(&capture, &root, "", Some("jpg"));
         assert_eq!(jpg.rows.len(), 101);
         assert!(jpg.rows.iter().all(|(_, _, folder)| !folder));
@@ -2054,6 +2385,11 @@ fn usage_row_menu(ui: &mut egui::Ui, path: &Path, folder: bool, enabled: bool) -
         return RowAction::Select;
     }
     let zip = !folder && super::zip_tools::is_zip(path);
+    let rar = !folder && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rar"));
+    if rar && ui.button("Open RAR").clicked() {
+        ui.close();
+        return RowAction::Open;
+    }
     if ui.add_enabled(zip || safe, egui::Button::new(if zip { "Extract ZIP…" } else { "Create ZIP…" })).clicked() {
         ui.close();
         return RowAction::Archive;
@@ -2077,8 +2413,8 @@ fn usage_row_menu(ui: &mut egui::Ui, path: &Path, folder: bool, enabled: bool) -
         return RowAction::Scan;
     }
     if ui.button("Open in Explorer").clicked() {
-        open_in_explorer(path);
         ui.close();
+        return RowAction::Reveal;
     }
     if folder && ui.add_enabled(enabled, egui::Button::new("Delete folder…")).clicked() {
         ui.close();
@@ -2097,10 +2433,12 @@ fn file_actions(
     folder: bool,
     enabled: bool,
     rtl: bool,
+    menu_open: &mut bool,
 ) -> RowAction {
     let mut act = RowAction::None;
-    let draw_menu = |ui: &mut egui::Ui, act: &mut RowAction| {
+    let mut draw_menu = |ui: &mut egui::Ui, act: &mut RowAction| {
         let menu = ui.menu_button("⋯", |ui| usage_row_menu(ui, path, folder, enabled));
+        *menu_open = menu.inner.is_some();
         menu.response.on_hover_text("More actions");
         if let Some(action) = menu.inner
             && action != RowAction::None
@@ -2131,11 +2469,11 @@ fn file_actions(
             }
         } else {
             if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true).clicked() {
-                if super::zip_tools::is_vault(path) {
-                    act = RowAction::Archive;
+                act = if super::zip_tools::is_vault(path) || super::zip_tools::is_zip(path) {
+                    RowAction::Archive
                 } else {
-                    open_in_explorer(path);
-                }
+                    RowAction::Open
+                };
             }
             let preview_lbl = if matches!(
                 super::preview::classify_media_kind(path, false),
@@ -2189,14 +2527,27 @@ fn file_actions(
             if super::theme::row_btn(ui, "Open", super::theme::BtnStyle::Secondary, true)
                 .clicked()
             {
-                if super::zip_tools::is_vault(path) {
-                    act = RowAction::Archive;
+                act = if super::zip_tools::is_vault(path) || super::zip_tools::is_zip(path) {
+                    RowAction::Archive
                 } else {
-                    open_in_explorer(path);
-                }
+                    RowAction::Open
+                };
             }
         }
         draw_menu(ui, &mut act);
     }
     act
+}
+
+fn open_usage_item(path: &Path, action: RowAction) -> Result<(), String> {
+    if action == RowAction::Reveal {
+        return crate::actions::reveal_in_explorer(path);
+    }
+    crate::actions::open_with_default_app(path).map_err(|error| {
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rar")) && path.is_file() {
+            format!("{error}. Associate .rar with an archive app in Windows. For multipart RAR, open the first part with every part in the same folder.")
+        } else {
+            error
+        }
+    })
 }
