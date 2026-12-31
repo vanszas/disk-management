@@ -195,43 +195,6 @@ internal fun OverviewScreen(
                 }
             }
 
-            item(key = "detective") {
-                BentoCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("Storage detective", color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    if (scan != null) {
-                        Text("${fmtBytes(reclaimableSafeBytes)} in safe categories to review",
-                            color = c.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (spikes.isEmpty()) {
-                        Text(if (scan == null) "Choose a folder or allow full access to scan storage."
-                            else "No growth alerts. Compare saved scans in Growth.",
-                            color = c.muted, fontSize = 13.sp)
-                    } else {
-                        Text("Growing folders", color = c.muted, fontSize = 12.sp)
-                        spikes.sortedByDescending { it.deltaBytes }.take(3).forEach { spike ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                                Text(spike.folderName, Modifier.weight(1f), maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    color = c.fg, fontSize = 13.sp)
-                                Text(" +${fmtBytes(spike.deltaBytes)}", color = c.primary,
-                                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        PillChip(text = if (scan == null) "Scan for similar photos" else "Similar photos", selected = true, modifier = Modifier.height(48.dp), onClick = {
-                            if (scan != null) onPhotos() else if (hasAllFilesAccess) onScanFullStorage() else onRequestAllFilesAccess()
-                        })
-                        PillChip(text = "Cleanup", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenCleanup)
-                        PillChip(text = "Growth", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenGrowth)
-                        PillChip(text = "Duplicates", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenDuplicates)
-                    }
-                }
-            }
-
             item {
                 val heroFg = c.fg
                 val heroMuted = c.muted
@@ -258,39 +221,32 @@ internal fun OverviewScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("Storage Capacity", color = heroMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Storage used", color = heroFg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         StatusPill(
                             text = telemetry.rootPath,
                             bg = c.elevated,
                             fg = heroMuted
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            fmtGb(telemetry.usedBytes),
-                            color = heroFg,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            "${(usedPct * 100f).roundToInt()}% USED",
-                            color = heroMuted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 10.dp)
-                        )
+                    Spacer(Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(84.dp)) {
+                            androidx.compose.foundation.Canvas(Modifier.size(76.dp)) {
+                                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = 7.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                drawCircle(heroTrack, style = stroke)
+                                drawArc(c.primary, -90f, usedPct * 360f, false, style = stroke)
+                            }
+                            Text((usedPct * 100f).roundToInt().toString() + "%", fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold, color = heroFg)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Free space", color = heroMuted, fontSize = 13.sp)
+                            Text(fmtGb(telemetry.freeBytes), fontSize = 25.sp, fontWeight = FontWeight.Bold, color = heroFg)
+                            Text(fmtGb(telemetry.usedBytes) + " used of " + fmtGb(telemetry.totalBytes),
+                                color = heroMuted, fontSize = 12.sp)
+                        }
                     }
-                    Text(
-                        "${fmtGb(telemetry.freeBytes)} free of ${fmtGb(telemetry.totalBytes)}",
-                        color = heroMuted,
-                        fontSize = 12.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    ShareBar(fraction = usedPct, color = c.primary, trackColor = heroTrack, height = 8.dp)
                     Spacer(Modifier.height(12.dp))
 
                     if (busy) {
@@ -373,6 +329,47 @@ internal fun OverviewScreen(
                         if (scanStatus.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
                             Text(scanStatus, color = heroMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            item(key = "quick-actions") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Quick actions", color = c.fg, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    @Composable
+                    fun RowScope.Action(icon: NavTab, title: String, detail: String, click: () -> Unit) {
+                        Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
+                            .background(c.surface).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = click)
+                            .padding(14.dp)) {
+                            NavTabIcon(icon, c.primary, 21.dp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.fg)
+                            Text(detail, fontSize = 12.sp, color = c.muted)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
+                        Action(NavTab.CLEANUP, "Cleanup", if (scan == null) "Review files" else fmtBytes(reclaimableSafeBytes) + " to review", onOpenCleanup)
+                        Action(NavTab.OVERVIEW, "Growth", if (spikes.isEmpty()) "Compare scans" else spikes.size.toString() + " alerts", onOpenGrowth)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
+                        Action(NavTab.USAGE, "Similar photos", if (scan == null) "Scan first" else "Compare images") {
+                            if (scan != null) onPhotos() else if (!busy) {
+                                if (hasAllFilesAccess) onScanFullStorage() else onRequestAllFilesAccess()
+                            }
+                        }
+                        Action(NavTab.DUPLICATES, "Duplicates", "Find exact copies", onOpenDuplicates)
+                    }
+                    if (spikes.isNotEmpty()) {
+                        Text("Growing folders", color = c.muted, fontSize = 12.sp)
+                        spikes.sortedByDescending { it.deltaBytes }.take(3).forEach { spike ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                Text(spike.folderName, Modifier.weight(1f), maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    color = c.fg, fontSize = 13.sp)
+                                Text(" +${fmtBytes(spike.deltaBytes)}", color = c.primary,
+                                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

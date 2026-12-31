@@ -391,7 +391,7 @@ pub fn row_btn(ui: &mut egui::Ui, label: &str, style: BtnStyle, enabled: bool) -
 
 #[inline]
 pub fn toolbar_btn(ui: &mut egui::Ui, label: &str, style: BtnStyle, enabled: bool) -> egui::Response {
-    styled_btn(ui, label, style, enabled, 28.0, 12.0, 14)
+    styled_btn(ui, label, style, enabled, 30.0, 12.5, 8)
 }
 
 pub fn hero_pill_btn(
@@ -400,7 +400,6 @@ pub fn hero_pill_btn(
     primary_emerald: bool,
     enabled: bool,
 ) -> egui::Response {
-    let light = is_light_mode();
     let (fill, stroke, text_col) = if primary_emerald {
         if enabled {
             (
@@ -415,27 +414,15 @@ pub fn hero_pill_btn(
                 Color32::from_rgb(90, 102, 95),
             )
         }
-    } else if light {
-        // Light mode hero card is inverted dark (#121619)
-        (
-            Color32::TRANSPARENT,
-            Color32::from_rgb(70, 82, 90),
-            Color32::from_rgb(240, 245, 248),
-        )
     } else {
-        // Dark mode hero card is crisp white (#FFFFFF)
-        (
-            Color32::WHITE,
-            Color32::from_rgb(212, 220, 226),
-            Color32::from_rgb(15, 23, 26),
-        )
+        (colors().elevated, colors().border, colors().foreground)
     };
     ui.add_enabled(
         enabled,
         egui::Button::new(RichText::new(label).size(12.5).strong().color(text_col))
             .fill(fill)
             .stroke(Stroke::new(1.0, stroke))
-            .corner_radius(CornerRadius::same(17))
+            .corner_radius(CornerRadius::same(9))
             .min_size(Vec2::new(112.0, 34.0)),
     )
 }
@@ -464,24 +451,12 @@ pub fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(c.surface)
         .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(16, 14))
 }
 
 pub fn hero_card_frame() -> egui::Frame {
-    if is_light_mode() {
-        egui::Frame::new()
-            .fill(Color32::from_rgb(18, 22, 25))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(34, 40, 46)))
-            .corner_radius(CornerRadius::same(18))
-            .inner_margin(Margin::symmetric(18, 16))
-    } else {
-        egui::Frame::new()
-            .fill(Color32::WHITE)
-            .stroke(Stroke::new(1.0, Color32::from_rgb(229, 235, 232)))
-            .corner_radius(CornerRadius::same(18))
-            .inner_margin(Margin::symmetric(18, 16))
-    }
+    card_frame()
 }
 
 pub fn section_header(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>) {

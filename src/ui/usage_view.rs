@@ -778,16 +778,28 @@ impl UsageView {
         if self.kind.as_deref() == Some(AI_MODELS_FILTER) {
             ui.weak("Model weights may be shared by several apps. Review the model directory before removal.");
         }
-        if ui.small_button("Restore from Recycle Bin…").clicked() {
-            crate::actions::open_recycle_bin();
-        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(mode) = view_mode_toggle(ui, self.mode) {
+                if self.mode == ViewMode::ByType || mode == ViewMode::ByType {
+                    restore_view = Some(mode);
+                } else {
+                    self.mode = mode;
+                    self.browse_mode = mode;
+                }
+                self.focused_row = None;
+                self.pending_recycle = None;
+            }
+            if ui.small_button("Restore from Recycle Bin…").clicked() {
+                crate::actions::open_recycle_bin();
+            }
+        });
         let previous_filter = (self.kind.clone(), self.search.clone());
         ui.horizontal_wrapped(|ui| {
             if self.mode != ViewMode::ByType {
                 let input = ui.add(
                     egui::TextEdit::singleline(&mut self.input)
-                        .desired_width(ui.available_width().min(220.))
-                        .hint_text("Find files"),
+                        .desired_width(ui.available_width().min(320.))
+                        .hint_text("Search files and folders"),
                 );
                 if super::theme::toolbar_btn(ui, "Search", super::theme::BtnStyle::Secondary, true)
                     .clicked()
@@ -832,16 +844,7 @@ impl UsageView {
                         });
                     });
             }
-            if let Some(mode) = view_mode_toggle(ui, self.mode) {
-                if self.mode == ViewMode::ByType || mode == ViewMode::ByType {
-                    restore_view = Some(mode);
-                } else {
-                    self.mode = mode;
-                    self.browse_mode = mode;
-                }
-                self.focused_row = None;
-                self.pending_recycle = None;
-            }
+
         });
         if previous_filter.0 != self.kind || previous_filter.1 != self.search {
             self.selection.clear();
@@ -1582,7 +1585,7 @@ fn view_mode_toggle(ui: &mut egui::Ui, mode: ViewMode) -> Option<ViewMode> {
     egui::Frame::new()
         .fill(c.surface)
         .stroke(egui::Stroke::new(1.0, c.border))
-        .corner_radius(egui::CornerRadius::same(14))
+        .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(3, 2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1599,7 +1602,7 @@ fn view_mode_toggle(ui: &mut egui::Ui, mode: ViewMode) -> Option<ViewMode> {
                     } else {
                         super::theme::BtnStyle::Ghost
                     };
-                    if super::theme::styled_btn(ui, label, style, true, 22.0, 11.5, 11)
+                    if super::theme::styled_btn(ui, label, style, true, 28.0, 12.5, 7)
                         .on_hover_text(match target {
                             ViewMode::List => "Show folders and files as a sorted size list",
                             ViewMode::Treemap => "Show proportional squarified treemap tiles",

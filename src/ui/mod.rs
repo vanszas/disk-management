@@ -2124,6 +2124,7 @@ impl DiskApp {
                                     .strong()
                                     .color(text_primary()),
                             );
+                            ui.colored_label(theme::accent(), format!("v{}", crate::updater::CURRENT_VERSION));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if theme::row_btn(ui, "«", theme::BtnStyle::Ghost, true)
                                     .on_hover_text("Collapse sidebar to icon rail")
@@ -2174,7 +2175,7 @@ impl DiskApp {
                             }
                         }
                         overview_scroll.show(ui, |ui| {
-                        self.performance.overview_health(ui);
+
                         let telemetry = self.performance.overview_telemetry();
                         let old_drive = self.selected_drive.clone();
                         let scan_lbl = self.scan_label();
@@ -2206,6 +2207,7 @@ impl DiskApp {
                                     std::path::Path::new(selected_drive)
                                 };
                                 open_types = self.usage_view.render_overview_types(ui, root, self.fast_mode);
+                                self.performance.overview_health(ui);
                             },
                         );
                         if self.selected_drive != old_drive {

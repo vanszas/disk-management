@@ -664,7 +664,7 @@ class MainActivity : ComponentActivity() {
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            "DiskManagement",
+                                            if (tab == NavTab.OVERVIEW) "DiskManagement" else tab.label,
                                             modifier = Modifier.weight(1f, fill = false),
                                             color = c.fg,
                                             fontSize = 15.sp,
@@ -718,12 +718,12 @@ class MainActivity : ComponentActivity() {
                                 NavigationBarItem(
                                     selected = selected,
                                     onClick = { tab = item },
-                                    icon = { NavTabIcon(item, tint, size = 18.dp) },
+                                    icon = { NavTabIcon(item, tint, size = 22.dp) },
                                     label = {
                                         Text(
                                             item.label,
                                             color = tint,
-                                            fontSize = 10.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis

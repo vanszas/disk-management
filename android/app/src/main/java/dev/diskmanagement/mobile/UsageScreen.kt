@@ -246,18 +246,13 @@ internal fun UsageScreen(
                 PillChip("↑ Up", selected = false, onClick = { goToFolder(current.parent) })
             }
             PillChip("Root", selected = safeFolder == 0 && !inTypeView, onClick = { goToFolder(0) })
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(c.elevated)
-                    .border(1.dp, c.border, RoundedCornerShape(999.dp))
-                    .padding(2.dp)
-            ) {
+        }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.elevated).padding(3.dp)) {
                 UsageViewMode.entries.forEach { m ->
                     val active = viewMode == m
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .weight(1f).clip(RoundedCornerShape(8.dp))
                             .background(if (active) c.primary else Color.Transparent)
                             .clickable {
                                 if (selectedExtension != null || viewMode == UsageViewMode.TYPES || m == UsageViewMode.TYPES) returnToFolder(m)
@@ -266,17 +261,17 @@ internal fun UsageScreen(
                                     browseMode = m
                                 }
                             }
-                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             m.label,
                             color = if (active) Color(0xFF06120A) else c.muted,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
-            }
         }
 
         // Scrollable clickable Breadcrumbs

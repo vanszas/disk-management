@@ -4,6 +4,11 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.7.3] - Windows and Android
+
+- Overview now puts storage usage first. Find cleanup, growth and photo tools in a responsive grid.
+- Windows uses the selected theme throughout the dashboard. Android shows free space and a usage ring together.
+
 ## [0.7.2] - Windows and Android
 
 - Choose Similar photos in Overview or Disk Usage to compare image content across file sizes and formats. Matching runs locally and skips unreadable images.

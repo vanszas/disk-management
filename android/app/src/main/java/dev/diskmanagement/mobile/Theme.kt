@@ -390,9 +390,9 @@ internal fun PillChip(
     modifier: Modifier = Modifier
 ) {
     val c = LocalDmColors.current
-    val shape = RoundedCornerShape(999.dp)
-    val bg = if (selected) c.primary else c.elevated
-    val fg = if (selected) (if (c.isLight) Color.White else Color(0xFF06120A)) else c.muted
+    val shape = RoundedCornerShape(10.dp)
+    val bg = if (selected) c.primarySubtle else c.surface
+    val fg = if (selected) c.primary else c.fg
     val borderColor = if (selected) c.primary else c.border
     Box(
         modifier = modifier
@@ -400,7 +400,7 @@ internal fun PillChip(
             .background(bg)
             .border(1.dp, borderColor, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

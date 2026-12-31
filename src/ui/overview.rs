@@ -127,70 +127,14 @@ pub fn render_overview(
     let safe_total = safe_junk.iter().map(|(_, s)| *s).sum::<u64>() + safe_temp_bytes;
     let total_reclaimable = safe_total + rb_bytes;
 
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Storage detective").size(17.0).strong());
-            if let Some(report) = state.report {
-                ui.colored_label(accent(), format!("{} · {} to review", report.scanned_drive, format_bytes(safe_total)));
-            }
-        });
-        if let (Some(rep), Some(prev)) = (state.report, state.prev_snapshot)
-            && prev.drive.eq_ignore_ascii_case(&rep.scanned_drive)
-        {
-            let mut growth: Vec<_> = rep.top_folders.iter().filter_map(|folder| {
-                let old = prev.folders.iter().find(|old| old.path == folder.path)?;
-                let delta = folder.size_bytes.checked_sub(old.size_bytes)?;
-                (delta > 0).then_some((delta, &folder.name))
-            }).collect();
-            growth.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
-            if growth.is_empty() {
-                ui.weak("No growth in folders common to both scans.");
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak("Since previous scan");
-                    for (delta, name) in growth.iter().take(3) {
-                        ui.colored_label(status_warn(), format!("{} +{}", truncate_middle(name, 26), format_bytes(*delta)));
-                    }
-                });
-            }
-        } else {
-            ui.weak("Compare two saved scans of the same drive to see growing folders.");
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if state.report.is_none() {
-                out.on_trigger_scan = toolbar_btn(ui, "Scan drive", BtnStyle::Accent, !state.scanning && !state.action_busy).clicked();
-            }
-            out.on_open_cleanup = toolbar_btn(ui, "Review cleanup", BtnStyle::Safe, true).clicked();
-            out.on_open_growth = toolbar_btn(ui, "Growth", BtnStyle::Secondary, true).clicked();
-            out.on_photos = toolbar_btn(ui, "Similar photos", BtnStyle::Accent, state.report.is_some()).clicked();
-            out.on_duplicates = toolbar_btn(ui, "Duplicates", BtnStyle::Secondary, true).clicked();
-            out.on_open_perf = toolbar_btn(ui, "Health", BtnStyle::Secondary, true).clicked();
-            out.on_receiver = toolbar_btn(ui, "Wi-Fi receiver", BtnStyle::Secondary, true).clicked();
-        });
-    });
-    ui.add_space(8.0);
-
     // --- ROW 1: Bento Hero Storage Card + Area Distribution Curve + Drives Deck ---
     let render_hero = |ui: &mut egui::Ui, min_h: f32, out: &mut OverviewOut| {
         hero_card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(min_h);
 
-            let (hero_fg, hero_muted, hero_track) = if light {
-                (
-                    Color32::from_rgb(243, 246, 249),
-                    Color32::from_rgb(154, 166, 178),
-                    Color32::from_rgb(35, 42, 48),
-                )
-            } else {
-                (
-                    Color32::from_rgb(15, 23, 26),
-                    Color32::from_rgb(86, 98, 108),
-                    Color32::from_rgb(230, 236, 233),
-                )
-            };
+            let c = super::theme::colors();
+            let (hero_fg, hero_muted, hero_track) = (c.foreground, c.muted_foreground, c.elevated);
 
             let (drive_title, used_bytes, free_bytes, total_bytes, ratio) =
                 if let Some(d) = selected_drive_info {
@@ -214,7 +158,7 @@ pub fn render_overview(
             };
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Storage Capacity").size(12.5).color(hero_muted));
+                ui.label(RichText::new("Storage used").size(14.0).strong().color(hero_fg));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(report) = state.report
                         && report.scanned_drive.len() == 3
@@ -223,14 +167,14 @@ pub fn render_overview(
                         let snap_btn = egui::Button::new(
                             RichText::new("+").size(14.0).strong().color(hero_fg),
                         )
-                        .fill(if light {
+                        .fill(if !light {
                             Color32::from_rgb(30, 36, 42)
                         } else {
                             Color32::from_rgb(240, 244, 242)
                         })
                         .stroke(Stroke::new(
                             1.0,
-                            if light {
+                            if !light {
                                 Color32::from_rgb(52, 62, 70)
                             } else {
                                 Color32::from_rgb(212, 222, 217)
@@ -654,6 +598,63 @@ pub fn render_overview(
         }
     }
 
+    ui.add_space(8.0);
+
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Quick actions").size(17.0).strong());
+            if let Some(report) = state.report {
+                ui.colored_label(accent(), format!("{} · {} to review", report.scanned_drive, format_bytes(safe_total)));
+            }
+        });
+        if let (Some(rep), Some(prev)) = (state.report, state.prev_snapshot)
+            && prev.drive.eq_ignore_ascii_case(&rep.scanned_drive)
+        {
+            let mut growth: Vec<_> = rep.top_folders.iter().filter_map(|folder| {
+                let old = prev.folders.iter().find(|old| old.path == folder.path)?;
+                let delta = folder.size_bytes.checked_sub(old.size_bytes)?;
+                (delta > 0).then_some((delta, &folder.name))
+            }).collect();
+            growth.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
+            if growth.is_empty() {
+                ui.weak("No growth in folders common to both scans.");
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Since previous scan");
+                    for (delta, name) in growth.iter().take(3) {
+                        ui.colored_label(status_warn(), format!("{} +{}", truncate_middle(name, 26), format_bytes(*delta)));
+                    }
+                });
+            }
+        }
+        ui.add_space(8.0);
+        use super::icons::{draw_nav_icon, NavIcon};
+        let c = super::theme::colors();
+        let actions = [
+            ("Cleanup", NavIcon::Cleanup, &mut out.on_open_cleanup),
+            ("Growth", NavIcon::Growth, &mut out.on_open_growth),
+            ("Similar photos", NavIcon::DiskUsage, &mut out.on_photos),
+            ("Duplicates", NavIcon::Duplicates, &mut out.on_duplicates),
+            ("Health", NavIcon::GpuVram, &mut out.on_open_perf),
+            ("Wi-Fi receiver", NavIcon::Network, &mut out.on_receiver),
+        ];
+        let w = ui.available_width();
+        let cols = if w >= 720.0 { 6 } else if w >= 360.0 { 3 } else if w >= 230.0 { 2 } else { 1 };
+        let width = (w + 8.0) / cols as f32 - 8.0;
+        egui::Grid::new("overview_actions").num_columns(cols).spacing([8.,8.]).show(ui, |ui| {
+            for (i, (title, icon, clicked)) in actions.into_iter().enumerate() {
+                let (r, response) = ui.allocate_exact_size(egui::vec2(width, 60.), egui::Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+                let active = response.hovered() || response.has_focus();
+                ui.painter().rect_filled(r, 8., if active { c.primary_subtle } else { c.elevated });
+                draw_nav_icon(ui.painter(), egui::Rect::from_center_size(r.center() - egui::vec2(0.,10.), egui::vec2(18.,18.)), icon, accent());
+                ui.painter().text(r.center() + egui::vec2(0.,12.), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(13.), c.foreground);
+                *clicked |= response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                if (i+1) % cols == 0 { ui.end_row(); }
+            }
+        });
+    });
     ui.add_space(8.0);
 
     render_types(ui, state.selected_drive);
