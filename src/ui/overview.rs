@@ -51,6 +51,8 @@ pub struct OverviewOut {
     pub on_open_perf: bool,
     pub on_open_ram: bool,
     pub on_open_cleanup: bool,
+    pub on_receiver: bool,
+    pub on_duplicates: bool,
     pub on_open_growth: bool,
 }
 
@@ -90,6 +92,83 @@ pub fn render_overview(
 
     let avail_w = ui.available_width();
     let spacing = ui.spacing().item_spacing.x;
+
+    let safe_junk: Vec<(PathBuf, u64)> = state
+        .report
+        .map(|r| {
+            r.junk_items
+                .iter()
+                .filter(|j| matches!(j.risk, JunkRisk::Safe) && j.size_bytes > 0)
+                .map(|j| (j.path.clone(), j.size_bytes))
+                .collect()
+        })
+        .unwrap_or_default();
+    let safe_temp_bytes: u64 = state
+        .report
+        .map(|r| {
+            r.temporary_files
+                .iter()
+                .filter(|f| f.protected_reason.is_none())
+                .map(|f| f.size_bytes)
+                .sum()
+        })
+        .unwrap_or(0);
+    let safe_temp: Vec<PathBuf> = state
+        .report
+        .map(|r| {
+            r.temporary_files
+                .iter()
+                .filter(|f| f.protected_reason.is_none())
+                .map(|f| f.path.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let safe_total = safe_junk.iter().map(|(_, s)| *s).sum::<u64>() + safe_temp_bytes;
+    let total_reclaimable = safe_total + rb_bytes;
+
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Storage detective").size(17.0).strong());
+            if let Some(report) = state.report {
+                ui.colored_label(accent(), format!("{} · {} to review", report.scanned_drive, format_bytes(safe_total)));
+            }
+        });
+        if let (Some(rep), Some(prev)) = (state.report, state.prev_snapshot)
+            && prev.drive.eq_ignore_ascii_case(&rep.scanned_drive)
+        {
+            let mut growth: Vec<_> = rep.top_folders.iter().filter_map(|folder| {
+                let old = prev.folders.iter().find(|old| old.path == folder.path)?;
+                let delta = folder.size_bytes.checked_sub(old.size_bytes)?;
+                (delta > 0).then_some((delta, &folder.name))
+            }).collect();
+            growth.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
+            if growth.is_empty() {
+                ui.weak("No growth in folders common to both scans.");
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Since previous scan");
+                    for (delta, name) in growth.iter().take(3) {
+                        ui.colored_label(status_warn(), format!("{} +{}", truncate_middle(name, 26), format_bytes(*delta)));
+                    }
+                });
+            }
+        } else {
+            ui.weak("Compare two saved scans of the same drive to see growing folders.");
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if state.report.is_none() {
+                out.on_trigger_scan = toolbar_btn(ui, "Scan drive", BtnStyle::Accent, !state.scanning && !state.action_busy).clicked();
+            }
+            out.on_open_cleanup = toolbar_btn(ui, "Review cleanup", BtnStyle::Safe, true).clicked();
+            out.on_open_growth = toolbar_btn(ui, "Growth", BtnStyle::Secondary, true).clicked();
+            out.on_duplicates = toolbar_btn(ui, "Duplicates", BtnStyle::Secondary, true).clicked();
+            out.on_open_perf = toolbar_btn(ui, "Health", BtnStyle::Secondary, true).clicked();
+            out.on_receiver = toolbar_btn(ui, "Wi-Fi receiver", BtnStyle::Secondary, true).clicked();
+        });
+    });
+    ui.add_space(8.0);
 
     // --- ROW 1: Bento Hero Storage Card + Area Distribution Curve + Drives Deck ---
     let render_hero = |ui: &mut egui::Ui, min_h: f32, out: &mut OverviewOut| {
@@ -630,39 +709,6 @@ pub fn render_overview(
     } else {
         status_safe()
     };
-
-    let safe_junk: Vec<(PathBuf, u64)> = state
-        .report
-        .map(|r| {
-            r.junk_items
-                .iter()
-                .filter(|j| matches!(j.risk, JunkRisk::Safe) && j.size_bytes > 0)
-                .map(|j| (j.path.clone(), j.size_bytes))
-                .collect()
-        })
-        .unwrap_or_default();
-    let safe_temp_bytes: u64 = state
-        .report
-        .map(|r| {
-            r.temporary_files
-                .iter()
-                .filter(|f| f.protected_reason.is_none())
-                .map(|f| f.size_bytes)
-                .sum()
-        })
-        .unwrap_or(0);
-    let safe_temp: Vec<PathBuf> = state
-        .report
-        .map(|r| {
-            r.temporary_files
-                .iter()
-                .filter(|f| f.protected_reason.is_none())
-                .map(|f| f.path.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let safe_total = safe_junk.iter().map(|(_, s)| *s).sum::<u64>() + safe_temp_bytes;
-    let total_reclaimable = safe_total + rb_bytes;
 
     let render_reclaim_card = |ui: &mut egui::Ui, out: &mut OverviewOut| {
         card_frame().show(ui, |ui| {

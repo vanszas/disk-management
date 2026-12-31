@@ -16,6 +16,7 @@ internal fun testLanReceiver(baseUrl: String, pin: String): Result<String> = run
     val cleanUrl = normalizeLanBaseUrl(baseUrl)
     require(cleanUrl.isNotEmpty() && pin.trim().length >= 4) { "Enter PC URL and 6-digit Pairing PIN." }
     val conn = (URL("$cleanUrl/ping").openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = false
         requestMethod = "GET"
         connectTimeout = 4000
         readTimeout = 4000
@@ -27,7 +28,7 @@ internal fun testLanReceiver(baseUrl: String, pin: String): Result<String> = run
         if (code !in 200..299) error("Receiver returned HTTP $code")
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         val json = JSONObject(body)
-        "Connected to ${json.optString("app", "DiskManagement")} v${json.optString("version", "0.4")}"
+        "Connected to ${json.optString("app", "DiskManagement")} v${json.optString("version", "unknown")}"
     } finally {
         conn.disconnect()
     }
@@ -60,6 +61,7 @@ internal fun offloadFileToPc(
     val total = file.length().coerceAtLeast(1L)
     val sha256 = fileSha256Hex(file)
     val conn = (URL("$cleanUrl/upload").openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = false
         requestMethod = "POST"
         doOutput = true
         connectTimeout = 6000
@@ -101,11 +103,11 @@ internal fun offloadFileToPc(
         if (code !in 200..299) error("Offload failed (HTTP $code): $body")
         val json = JSONObject(body)
         val serverSha = json.optString("sha256")
-        if (serverSha.isNotBlank() && !serverSha.equals(sha256, ignoreCase = true)) {
+        if (json.optLong("bytes", -1L) != sent || !serverSha.equals(sha256, ignoreCase = true)) {
             error("SHA-256 verification mismatch after transfer.")
         }
         val savedName = json.optString("name", file.name)
-        "Verified on PC (${fmtBytes(sent)}) as $savedName — safe to Trash/Delete on phone."
+        "Verified on PC (${fmtBytes(sent)}) as $savedName · Original kept."
     } finally {
         conn.disconnect()
     }

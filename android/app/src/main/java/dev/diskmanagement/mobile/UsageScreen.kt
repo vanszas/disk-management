@@ -2,6 +2,9 @@
 
 package dev.diskmanagement.mobile
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -46,7 +49,7 @@ private enum class FileFilter(val label: String) {
     IMAGE("Images"),
     AUDIO("Audio"),
     APK("APK/Zip"),
-    DOCS("Docs")
+    MODELS("AI models"), SIMILAR("Same-size media"), DOCS("Docs")
 }
 
 private fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
@@ -55,6 +58,8 @@ private fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
     if (entry.folder) return false
     val ext = entry.name.substringAfterLast('.', "").lowercase()
     return when (filter) {
+        FileFilter.MODELS -> ext in setOf("gguf", "onnx", "safetensors", "tflite", "ggml")
+        FileFilter.SIMILAR -> entry.total > 0 && (matchesFilter(entry, FileFilter.IMAGE) || matchesFilter(entry, FileFilter.VIDEO))
         FileFilter.VIDEO -> ext in setOf("mp4", "mkv", "mov", "avi", "webm", "3gp")
         FileFilter.IMAGE -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "dng")
         FileFilter.AUDIO -> ext in setOf("mp3", "wav", "flac", "ogg", "m4a", "aac")
@@ -66,6 +71,7 @@ private fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
 
 @Composable
 internal fun UsageScreen(
+    lanHost: String = "", lanPin: String = "",
     scan: Scan?,
     currentFolder: Int,
     focusBarEnabled: Boolean,
@@ -194,14 +200,19 @@ internal fun UsageScreen(
 
     val children = remember(scan, safeFolder, search, filter, selectedExtension) {
         val q = search.trim().lowercase()
-        scan.entries.withIndex()
+        val matches = scan.entries.withIndex()
             .filter { (index, e) ->
                 val ext = selectedExtension
-                (if (ext == null) e.parent == safeFolder else inFolder[index] && !e.folder && fileExtension(e.name) == ext) &&
+                (if (ext == null && (filter == FileFilter.MODELS || filter == FileFilter.SIMILAR)) inFolder[index] else if (ext == null) e.parent == safeFolder else inFolder[index] && !e.folder && fileExtension(e.name) == ext) &&
                     matchesFilter(e, filter) &&
                     (q.isEmpty() || e.name.lowercase().contains(q))
             }
             .sortedByDescending { it.value.total }
+        if (filter != FileFilter.SIMILAR) matches else {
+            fun key(e: Entry) = e.total to fileExtension(e.name).lowercase()
+            val counts = matches.groupingBy { key(it.value) }.eachCount()
+            matches.filter { counts.getValue(key(it.value)) > 1 }
+        }
     }
     val parentTotal = current.total.coerceAtLeast(1L)
     val maxChildTotal = children.firstOrNull()?.value?.total?.coerceAtLeast(1L) ?: 1L
@@ -376,12 +387,57 @@ internal fun UsageScreen(
             }
         }
 
+        if (filter == FileFilter.SIMILAR) Text("Size and extension match only. Verify in Duplicates.", color = c.muted, fontSize = 12.sp)
         if (viewMode != UsageViewMode.TYPES) {
+                val scope = rememberCoroutineScope()
+                var reviewSend by remember { mutableStateOf(false) }
+                var sending by remember { mutableStateOf(false) }
+                var result by remember { mutableStateOf("") }
+                if (reviewSend || sending) AlertDialog(
+                    containerColor = c.surface,
+                    onDismissRequest = { if (!sending) reviewSend = false },
+                    title = { Text(if (sending) "Copying to PC" else "Send ${selected.size} files?") },
+                    text = { Text(if (sending) result else "$lanHost · ${fmtBytes(selected.values.sumOf { it.total })}\nUse trusted Wi-Fi only. Traffic is unencrypted. Originals stay on this phone.") },
+                    dismissButton = { if (!sending) TextButton(onClick = { reviewSend = false }) { Text("Cancel") } },
+                    confirmButton = {
+                        if (!sending) Button(onClick = {
+                            val queue = selected.values.toList()
+                            reviewSend = false
+                            sending = true
+                            scope.launch {
+                                var verified = 0
+                                try {
+                                    for (entry in queue) {
+                                        result = "Checking file ${verified + 1} of ${queue.size}"
+                                        val status = withContext(Dispatchers.IO) {
+                                            offloadFileToPc(java.io.File(requireNotNull(entry.path)), lanHost, lanPin) { sent, total ->
+                                                result = "File ${verified + 1} of ${queue.size} · ${sent * 100 / total}%"
+                                            }
+                                        }
+                                        if (status.isFailure) {
+                                            result = "$verified verified. Stopped at ${entry.name} · ${status.exceptionOrNull()?.message}"
+                                            return@launch
+                                        }
+                                        selected = selected - entry.id
+                                        verified++
+                                    }
+                                    result = "$verified verified on PC · Originals kept"
+                                } finally { sending = false }
+                            }
+                        }) { Text("Send copies") }
+                    }
+                )
+                if (!sending && result.isNotBlank()) Text(result, color = c.fg, fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(enabled = !deleting, onClick = {
                         selecting = !selecting
                         if (!selecting) selected = emptyMap()
                     }) { Text(if (selecting) "Done" else "Select items") }
+                    if (selecting && !documentMode && selected.isNotEmpty()) {
+                        if (lanHost.isBlank() || lanPin.isBlank()) Text("Pair PC in More to send files", color = c.muted)
+                        else if (selected.values.any { it.folder || it.isProtected || it.path == null }) Text("Select local files only to send", color = c.muted)
+                        else TextButton(enabled = !deleting && !sending, onClick = { reviewSend = true }) { Text("Send to PC") }
+                    }
                     if (selecting) TextButton(enabled = selected.isNotEmpty() && !deleting,
                         onClick = { confirmBatch = true }) { Text(if (documentMode) "Delete selected (${selected.size})" else "Trash selected (${selected.size})") }
                 }

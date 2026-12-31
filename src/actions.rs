@@ -175,40 +175,9 @@ pub fn measure_dir_size(path: &Path) -> (u64, u64) {
     junk::dir_size_safe(path)
 }
 
-fn clear_readonly_recursive(path: &Path) {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 { return; }
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            perms.set_readonly(false);
-            let _ = fs::set_permissions(path, perms);
-        }
-        if meta.is_dir() {
-            if let Ok(entries) = fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    clear_readonly_recursive(&entry.path());
-                }
-            }
-        }
-    }
-}
-
 fn remove_allowlisted_entry(p: &Path) -> Result<(), ()> {
-    if trash::delete(p).is_ok() && !p.exists() {
-        return Ok(());
-    }
-    clear_readonly_recursive(p);
-    let res = if p.is_dir() {
-        fs::remove_dir_all(p)
-    } else {
-        fs::remove_file(p)
-    };
-    if res.is_ok() && !p.exists() {
-        Ok(())
-    } else {
-        Err(())
-    }
+    trash::delete(p).map_err(|_| ())?;
+    if matches!(p.try_exists(), Ok(false)) { Ok(()) } else { Err(()) }
 }
 
 pub fn clean_cache_or_bloat_dir(dir: &Path, is_dev_bloat: bool) -> Result<(u64, u64, u64), String> {
@@ -248,10 +217,7 @@ where
         if trash::delete(dir).is_ok() && !dir.exists() {
             return Ok((1, 0, 0));
         }
-        clear_readonly_recursive(dir);
-        if fs::remove_dir_all(dir).is_ok() && !dir.exists() {
-            return Ok((1, 0, 0));
-        }
+        return Ok((0, 1, measure_dir_size(dir).0));
     }
 
     let entries: Vec<PathBuf> = fs::read_dir(dir)

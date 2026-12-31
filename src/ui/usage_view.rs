@@ -760,6 +760,15 @@ impl UsageView {
                 ""
             }
         ));
+        if self.kind.as_deref() == Some(":similar") {
+            ui.weak("Same size and extension only. Check content in Duplicates before deleting.");
+        }
+        if self.kind.as_deref() == Some(AI_MODELS_FILTER) {
+            ui.weak("Model weights may be shared by several apps. Review the model directory before removal.");
+        }
+        if ui.small_button("Restore from Recycle Bin…").clicked() {
+            crate::actions::open_recycle_bin();
+        }
         let previous_filter = (self.kind.clone(), self.search.clone());
         ui.horizontal_wrapped(|ui| {
             if self.mode != ViewMode::ByType {
@@ -1631,6 +1640,7 @@ const CATEGORIES: &[(&str, &str, &str)] = &[
     (":documents", "Documents", "pdf doc docx xls xlsx ppt pptx txt md csv rtf odt ods odp epub"),
     (":archives", "Archives", "zip rar 7z tar gz bz2 xz zst tgz"),
     (":apps", "Apps & installers", "exe msi msix appx apk dll"),
+    (":similar", "Same-size media", "jpg jpeg png webp heic mp4 mov mkv webm"),
     (AI_MODELS_FILTER, "AI models", ""),
 ];
 
@@ -1832,6 +1842,16 @@ fn summarize(
     }
     rows.extend(entries.into_iter().map(|(path, (bytes, folder))| (path, bytes, folder)));
     rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    if filter == Some(":similar") {
+        let key = |path: &Path, size| (size, path.extension().unwrap_or_default().to_ascii_lowercase());
+        let mut counts = std::collections::HashMap::new();
+        for (path, size, _) in &rows {
+            *counts.entry(key(path, *size)).or_insert(0usize) += 1;
+        }
+        rows.retain(|(path, size, _)| *size > 0 && counts[&key(path, *size)] > 1);
+        bytes = rows.iter().map(|row| row.1).sum();
+        files = rows.len();
+    }
     let matches = rows.len();
     if filter.is_none() {
         rows.truncate(100);
@@ -2317,6 +2337,11 @@ mod tests {
             (gguf.clone(), 20), (tensor.clone(), 10), (blob.clone(), 15),
             (root.join("projects/model.py"), 30),
         ].into_iter().collect();
+        capture.files.insert(root.join("one.JPG"), 42);
+        capture.files.insert(root.join("two.jpg"), 42);
+        capture.files.insert(root.join("other.mp4"), 42);
+        let candidates = summarize(&capture, &root, "", Some(":similar"));
+        assert_eq!((candidates.files, candidates.bytes), (2, 84));
         let usage = summarize(&capture, &root, "", Some(AI_MODELS_FILTER));
         assert_eq!(usage.rows, vec![(gguf, 20, false), (blob.clone(), 15, false), (tensor, 10, false)]);
         assert_eq!(usage.bytes, 45);

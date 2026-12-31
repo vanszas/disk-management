@@ -42,7 +42,7 @@ import kotlin.math.roundToInt
 internal fun CleanupScreen(
     scan: Scan?,
     categories: List<CleanupCategory>,
-    onCleanSelected: (List<Entry>) -> Unit,
+    onCleanSelected: (List<Entry>, Boolean) -> Unit,
     onNeedScan: () -> Unit
 ) {
     val c = LocalDmColors.current
@@ -52,6 +52,7 @@ internal fun CleanupScreen(
     var expandedId by remember { mutableStateOf<String?>(null) }
     var confirmDialog by remember { mutableStateOf(false) }
 
+    var permanent by remember(confirmDialog) { mutableStateOf(false) }
     val selectedItems = remember(categories, checkedIds) {
         categories.filter { it.id in checkedIds }.flatMap { it.items }
     }
@@ -90,7 +91,11 @@ internal fun CleanupScreen(
                     Text(fmtBytes(selectedTotal), color = c.primary, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                     Text("${selectedItems.size} items checked", color = c.dim, fontSize = 11.sp)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        checkedIds = categories.filter { it.risk == CleanupRisk.SAFE && it.totalBytes >= 100L * 1024 * 1024 }.map { it.id }.toSet()
+                    }) { Text("Safe categories ≥100 MiB", color = c.primary, fontSize = 11.sp) }
+                    TextButton(onClick = { checkedIds = emptySet() }) { Text("Clear", color = c.muted) }
                     OutlinedButton(
                         onClick = { checkedIds = categories.filter { it.risk == CleanupRisk.SAFE }.map { it.id }.toSet() },
                         border = BorderStroke(1.dp, c.border),
@@ -204,16 +209,23 @@ internal fun CleanupScreen(
             textContentColor = c.muted,
             title = { Text("Clean ${selectedItems.size} items?") },
             text = {
-                Text("${fmtBytes(selectedTotal)} of selected cache files will be removed permanently. Protected OS folders remain untouched.")
+                Column {
+                    Text(if (permanent) "Permanently remove ${fmtBytes(selectedTotal)}? This cannot be undone."
+                        else "Move ${fmtBytes(selectedTotal)} to App Trash. Restore from More → Trash. Space is reclaimed only after emptying Trash.")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = permanent, onCheckedChange = { permanent = it })
+                        Text("Delete permanently", color = c.destructive)
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         confirmDialog = false
-                        onCleanSelected(selectedItems)
+                        onCleanSelected(selectedItems, permanent)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = Color(0xFF06120A))
-                ) { Text("Clean Now", fontWeight = FontWeight.Bold) }
+                ) { Text(if (permanent) "Delete permanently" else "Move to Trash", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDialog = false }) { Text("Cancel", color = c.fg) }

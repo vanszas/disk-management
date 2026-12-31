@@ -24,6 +24,7 @@ struct RecyclePreview {
 }
 
 pub struct SystemToolsView {
+    pub focus_receiver: bool,
     lock_input: String,
     locks: Vec<LockingProcess>,
     lock_status: Option<String>,
@@ -151,6 +152,7 @@ impl Default for SystemToolsView {
             hygiene_rx: None,
             hygiene_pick_rx: None,
             docker_wsl_rx: None,
+            focus_receiver: false,
             offload_server: None,
             offload_status: None,
         }
@@ -1233,6 +1235,9 @@ impl SystemToolsView {
 
                 ui.add_space(10.0);
 
+                if std::mem::take(&mut self.focus_receiver) {
+                    ui.scroll_to_cursor(Some(egui::Align::Min));
+                }
                 // Section 10: Wi-Fi LAN Offload Receiver (Android -> PC)
                 card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1288,6 +1293,9 @@ impl SystemToolsView {
                             }
                         });
                         let rec = srv.received_snapshot();
+                        if !rec.is_empty() {
+                            ui.strong(format!("Recent transfers · {} files · {}", rec.len(), format_bytes(rec.iter().map(|f| f.bytes).sum())));
+                        }
                         for rf in rec.iter().take(10) {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(&rf.received_at).size(11.0).monospace().color(text_dim()));

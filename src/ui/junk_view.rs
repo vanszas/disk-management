@@ -61,6 +61,11 @@ pub fn render_junk_view(
         .map(|(i, _)| i)
         .collect();
 
+    let hidden = selected_count - indices.iter().filter(|&&i| items[i].selected).count();
+    if hidden > 0 {
+        ui.colored_label(egui::Color32::LIGHT_RED, format!("{hidden} selected outside this filter. Clear or review all before cleaning."));
+        state.confirm_clean = false;
+    }
     // Compact toolbar
     ui.horizontal_wrapped(|ui| {
         if toolbar_btn(ui, "Select Safe", BtnStyle::Safe, true).clicked() {
@@ -77,6 +82,9 @@ pub fn render_junk_view(
             state.confirm_clean = false;
         }
 
+        if ui.selectable_label(state.filter == "Dev Bloat", "Developer folders").clicked() {
+            state.filter = if state.filter == "Dev Bloat" { String::new() } else { "Dev Bloat".into() };
+        }
         if ui.selectable_label(state.filter == crate::scanner::build_cache::CATEGORY, "Build caches").clicked() {
             state.filter = if state.filter == crate::scanner::build_cache::CATEGORY { String::new() } else { crate::scanner::build_cache::CATEGORY.into() };
         }
@@ -96,7 +104,7 @@ pub fn render_junk_view(
             ui,
             &format!("Review cleanup ({selected_count})"),
             BtnStyle::Primary,
-            selected_count > 0 && !action_busy,
+            hidden == 0 && selected_count > 0 && !action_busy,
         )
         .clicked()
         {
@@ -109,7 +117,7 @@ pub fn render_junk_view(
             .show(ui.ctx(), |ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 48.0).clamp(260.0, 520.0));
                 ui.heading("Review cleanup");
-                ui.label("Build cache files are permanently deleted. Other items may be permanently deleted if the Recycle Bin is unavailable.");
+                ui.label("Build cache files are permanently deleted. Other items are skipped if recycling fails.");
                 ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for item in items.iter_mut().filter(|item| item.selected) {
                         ui.checkbox(&mut item.selected, format!("{} · {}", item.name, format_bytes(item.size_bytes)));

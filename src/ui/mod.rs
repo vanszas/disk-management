@@ -2233,6 +2233,13 @@ impl DiskApp {
                         if out.on_open_cleanup {
                             self.active_tab = Tab::Junk;
                         }
+                        if out.on_duplicates {
+                            self.active_tab = Tab::Duplicates;
+                        }
+                        if out.on_receiver {
+                            self.system_tools.focus_receiver = true;
+                            self.active_tab = Tab::SystemTools;
+                        }
                         if out.on_open_growth {
                             self.active_tab = Tab::Growth;
                         }

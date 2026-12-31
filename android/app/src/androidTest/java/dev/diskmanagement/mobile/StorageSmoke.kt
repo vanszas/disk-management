@@ -68,6 +68,30 @@ class StorageSmoke : Instrumentation() {
             val first = java.io.File(fixture, "a.bin").apply { writeText("abc") }
             val keeper = java.io.File(fixture, "b.bin").apply { writeText("abc") }
             try {
+                val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                for ((size, digest) in listOf(3 to hash, 2 to hash, 3 to "bad")) {
+                    java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+                        server.soTimeout = 6000
+                        val reply = java.util.concurrent.FutureTask<Unit> {
+                            server.accept().use { socket ->
+                                socket.soTimeout = 6000
+                                val reader = socket.getInputStream().bufferedReader()
+                                check(reader.readLine().startsWith("POST /upload "))
+                                while (reader.readLine().isNotEmpty()) Unit
+                                check(String(CharArray(3) { reader.read().toChar() }) == "abc")
+                                val body = """{"bytes":$size,"sha256":"$digest"}"""
+                                val length = body.length
+                                socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: $length\r\nConnection: close\r\n\r\n$body".toByteArray())
+                            }
+                        }
+                        Thread(reply).start()
+                        val port = server.localPort
+                        val sent = offloadFileToPc(first, "127.0.0.1:$port", "123456") { _, _ -> }
+                        reply.get()
+                        check(sent.isSuccess == (size == 3 && digest == hash))
+                        check(first.readText() == "abc")
+                    }
+                }
                 val local = LocalStorageScanner(fixture)
                 val a = Entry("a", 0, first.name, false, 3L, path = first.path)
                 val b = Entry("b", 0, keeper.name, false, 3L, path = keeper.path)
@@ -326,7 +350,7 @@ class StorageSmoke : Instrumentation() {
                 val resolver = targetContext.contentResolver
                 val images = android.provider.MediaStore.Images.Media.getContentUri("external_primary")
                 val media = requireNotNull(resolver.insert(images, android.content.ContentValues().apply {
-                    put("_display_name", "diskmanagement-trash-smoke.jpg")
+                    put("_display_name", "diskmanagement-trash-" + System.nanoTime() + ".jpg")
                     put("mime_type", "image/jpeg")
                 }))
                 try {
@@ -339,9 +363,16 @@ class StorageSmoke : Instrumentation() {
                         }
                     }
                     check(resolver.update(media, android.content.ContentValues().apply { put("is_trashed", 1) }, null, null) == 1)
-                    check(systemTrash(resolver).any { it.uri == media })
+                    fun awaitTrashState(expected: Boolean) {
+                        val deadline = android.os.SystemClock.elapsedRealtime() + 3000
+                        while (systemTrash(resolver).any { it.uri == media } != expected) {
+                            check(android.os.SystemClock.elapsedRealtime() < deadline) { "MediaStore trash state did not reach $expected" }
+                            android.os.SystemClock.sleep(100)
+                        }
+                    }
+                    awaitTrashState(true)
                     check(resolver.update(media, android.content.ContentValues().apply { put("is_trashed", 0) }, null, null) == 1)
-                    check(systemTrash(resolver).none { it.uri == media })
+                    awaitTrashState(false)
                 } finally {
                     resolver.delete(media, null, null)
                 }

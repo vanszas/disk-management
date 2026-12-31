@@ -57,6 +57,7 @@ internal fun OverviewScreen(
     onCancelScan: () -> Unit,
     onToggleFocusBar: () -> Unit,
     onOpenCleanup: () -> Unit,
+    onOpenDuplicates: () -> Unit,
     onOpenGrowth: () -> Unit,
     onDrillFolder: (Int) -> Unit,
     onRefreshHardware: () -> Unit,
@@ -193,92 +194,40 @@ internal fun OverviewScreen(
                 }
             }
 
-            // Keep hardware shortcuts ahead of permission prompts and scan results. Ivan Susendra (vanszas)
-            item(key = "hardware-health") { HardwareHealthCard(telemetry, onRefreshHardware) }
-
-            if (!hasAllFilesAccess) {
-                item {
-                    BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            StatusPill(
-                                text = "All Files Access Needed",
-                                bg = c.warn.copy(alpha = 0.16f),
-                                fg = c.warn
-                            )
-                            Text("Android 11+ Permission", color = c.dim, fontSize = 11.sp)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Choose a folder, or grant access to scan all internal storage.",
-                            color = c.muted,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = onRequestAllFilesAccess,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = c.primary,
-                                    contentColor = Color(0xFF06120A)
-                                ),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Grant All Files Access", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = onChooseSafFolder,
-                                border = BorderStroke(1.dp, c.border),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Choose Folder", color = c.fg, fontSize = 12.sp)
+            item(key = "detective") {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("Storage detective", color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    if (scan != null) {
+                        Text("${fmtBytes(reclaimableSafeBytes)} in safe categories to review",
+                            color = c.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (spikes.isEmpty()) {
+                        Text(if (scan == null) "Choose a folder or allow full access to scan storage."
+                            else "No growth alerts. Compare saved scans in Growth.",
+                            color = c.muted, fontSize = 13.sp)
+                    } else {
+                        Text("Growing folders", color = c.muted, fontSize = 12.sp)
+                        spikes.sortedByDescending { it.deltaBytes }.take(3).forEach { spike ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                Text(spike.folderName, Modifier.weight(1f), maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    color = c.fg, fontSize = 13.sp)
+                                Text(" +${fmtBytes(spike.deltaBytes)}", color = c.primary,
+                                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PillChip(text = "Cleanup", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenCleanup)
+                        PillChip(text = "Growth", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenGrowth)
+                        PillChip(text = "Duplicates", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenDuplicates)
                     }
                 }
             }
 
-            if (spikes.isNotEmpty()) {
-                item {
-                    val topSpike = spikes.first()
-                    BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            StatusPill(
-                                text = "Bloat Spike Alert",
-                                bg = c.destructive.copy(alpha = 0.15f),
-                                fg = c.destructive
-                            )
-                            Text(
-                                "View Growth & Alerts →",
-                                color = c.primary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable(onClick = onOpenGrowth)
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "${topSpike.folderName} grew by +${fmtBytes(topSpike.deltaBytes)} (now ${fmtBytes(topSpike.currentBytes)}).",
-                            color = c.fg,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
-
-            // Storage Capacity Hero Card (inverted white card in dark mode matching Windows overview)
             item {
                 val heroFg = c.fg
                 val heroMuted = c.muted
@@ -430,6 +379,8 @@ internal fun OverviewScreen(
                     onBrowse = { browseTypes = true },
                     onType = { selectedType = it; browseTypes = true })
             }
+
+            item(key = "hardware-health") { HardwareHealthCard(telemetry, onRefreshHardware) }
 
             // Usage Growth Card
             item {

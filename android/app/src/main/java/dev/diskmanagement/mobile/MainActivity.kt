@@ -777,6 +777,7 @@ class MainActivity : ComponentActivity() {
                             settings.edit().putBoolean("focus_bar", next).apply()
                         },
                         onOpenCleanup = { tab = NavTab.CLEANUP },
+                        onOpenDuplicates = { tab = NavTab.DUPLICATES },
                         onOpenGrowth = {
                             moreSection = MoreSection.GROWTH
                             tab = NavTab.MORE
@@ -796,6 +797,7 @@ class MainActivity : ComponentActivity() {
                     )
 
                     NavTab.USAGE -> UsageScreen(
+                        lanHost = lanHost, lanPin = lanPin,
                         scan = scan,
                         currentFolder = folder,
                         focusBarEnabled = focusBarEnabled,
@@ -820,7 +822,7 @@ class MainActivity : ComponentActivity() {
                     NavTab.CLEANUP -> CleanupScreen(
                         scan = scan,
                         categories = cleanupCategories,
-                        onCleanSelected = { items -> batchDeleteItems(items, "Cleanup cache", permanent = true) },
+                        onCleanSelected = { items, permanent -> batchDeleteItems(items, "Cleanup cache", permanent = permanent, showResult = true) },
                         onNeedScan = { tab = NavTab.OVERVIEW }
                     )
 

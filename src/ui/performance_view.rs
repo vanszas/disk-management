@@ -495,7 +495,10 @@ impl PerformanceView {
                         for days in [1, 7, 30] {
                             let text = write_history::delta(&rows, days).map_or_else(
                                 || "Awaiting comparable readings".into(),
-                                |(baseline, gb)| format!("{gb:.2} GB since {}", baseline.date),
+                                |(baseline, gb)| {
+                                    let elapsed = (latest.date - baseline.date).num_days();
+                                    format!("{gb:.2} GB since {} · {:.2} GB/day over {elapsed} d", baseline.date, gb / elapsed as f64)
+                                },
                             );
                             ui.label(format!("{days}-day window · {text}"));
                         }

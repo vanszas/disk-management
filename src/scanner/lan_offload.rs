@@ -219,7 +219,7 @@ fn handle_client(
         write_http_response(
             &mut stream,
             "200 OK",
-            r#"{"ok":true,"app":"DiskManagement","version":"0.4.0"}"#,
+            concat!(r#"{"ok":true,"app":"DiskManagement","version":""#, env!("CARGO_PKG_VERSION"), r#""}"#),
         );
         return;
     }

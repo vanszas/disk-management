@@ -4,6 +4,20 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.7.1] - Windows and Android
+
+- Storage detective now leads Overview on both platforms. Review growth, cleanup and duplicates directly from the dashboard.
+- Open the Windows Wi-Fi receiver from Overview. On Android, select files in Disk Usage and choose Send to PC.
+- Includes the changes listed under 0.7.0 below.
+
+## [0.7.0] - Windows and Android
+
+- Send selected local files to a Windows receiver over trusted Wi-Fi. Verify each copy and keep originals. LAN traffic is not encrypted.
+- Overview highlights growing folders. Windows Health shows average daily writes over observed intervals.
+- Review cleanup scope and restore recycled items through the system bin. Manual cache cleanup skips failed recycling attempts. Build cache deletion is permanent.
+- Filter developer leftovers and AI models. Compare equal-size media candidates manually. Matching size does not prove identical content.
+- Android cleanup can narrow safe suggestions by size and defaults to App Trash. Empty Trash to reclaim space.
+
 ## [0.5.9] - Windows and Android
 
 - Windows now includes SSD write history, file previews, shared search filters, AI model discovery and archive fixes from versions 0.5.3 through 0.5.8.
