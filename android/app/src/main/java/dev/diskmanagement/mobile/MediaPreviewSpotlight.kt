@@ -173,7 +173,7 @@ private fun fmtMediaClock(ms: Int): String {
     return String.format(Locale.US, "%02d:%02d", mins, secs)
 }
 
-private suspend fun loadDownsampledBitmap(context: Context, entry: Entry, uri: Uri?): Bitmap? = withContext(Dispatchers.IO) {
+internal suspend fun loadDownsampledBitmap(context: Context, entry: Entry, uri: Uri?, limit: Int = 1080): Bitmap? = withContext(Dispatchers.IO) {
     runCatching {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val rawPath = entry.path
@@ -184,7 +184,7 @@ private suspend fun loadDownsampledBitmap(context: Context, entry: Entry, uri: U
         }
         val maxDim = maxOf(opts.outWidth, opts.outHeight).coerceAtLeast(1)
         var sample = 1
-        while (maxDim / sample > 1080) sample *= 2
+        while (maxDim / sample > limit) sample *= 2
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
         if (rawPath != null && File(rawPath).canRead()) {
             BitmapFactory.decodeFile(rawPath, decodeOpts)

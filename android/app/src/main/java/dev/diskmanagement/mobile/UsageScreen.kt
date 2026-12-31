@@ -49,7 +49,7 @@ private enum class FileFilter(val label: String) {
     IMAGE("Images"),
     AUDIO("Audio"),
     APK("APK/Zip"),
-    MODELS("AI models"), SIMILAR("Same-size media"), DOCS("Docs")
+    MODELS("AI models"), PHOTOS("Similar photos"), SIMILAR("Same-size media"), DOCS("Docs")
 }
 
 private fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
@@ -59,6 +59,7 @@ private fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
     val ext = entry.name.substringAfterLast('.', "").lowercase()
     return when (filter) {
         FileFilter.MODELS -> ext in setOf("gguf", "onnx", "safetensors", "tflite", "ggml")
+        FileFilter.PHOTOS -> !entry.isProtected && matchesFilter(entry, FileFilter.IMAGE)
         FileFilter.SIMILAR -> entry.total > 0 && (matchesFilter(entry, FileFilter.IMAGE) || matchesFilter(entry, FileFilter.VIDEO))
         FileFilter.VIDEO -> ext in setOf("mp4", "mkv", "mov", "avi", "webm", "3gp")
         FileFilter.IMAGE -> ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "dng")
@@ -71,6 +72,7 @@ private fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
 
 @Composable
 internal fun UsageScreen(
+    startPhotos: Boolean = false, onPhotosStarted: () -> Unit = {},
     lanHost: String = "", lanPin: String = "",
     scan: Scan?,
     currentFolder: Int,
@@ -120,7 +122,8 @@ internal fun UsageScreen(
     var viewMode by remember(scopeId) { mutableStateOf(UsageViewMode.LIST) }
     var browseMode by remember(scopeId) { mutableStateOf(UsageViewMode.LIST) }
     var search by remember(scopeId, current.id) { mutableStateOf("") }
-    var filter by remember(scopeId, current.id) { mutableStateOf(FileFilter.ALL) }
+    var filter by remember(scopeId, current.id) { mutableStateOf(if (startPhotos) FileFilter.PHOTOS else FileFilter.ALL) }
+    LaunchedEffect(Unit) { if (startPhotos) onPhotosStarted() }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember(scan, safeFolder) { mutableStateOf<Map<String, Entry>>(emptyMap()) }
     var confirmBatch by remember { mutableStateOf(false) }
@@ -137,7 +140,7 @@ internal fun UsageScreen(
     val latestSelect = rememberUpdatedState<(Entry) -> Unit>(::select)
     val latestToggle = rememberUpdatedState<(Entry) -> Unit>(::toggle)
     var selectedExtension by remember(scopeId, current.id) { mutableStateOf<String?>(null) }
-    val inTypeView = selectedExtension != null || viewMode == UsageViewMode.TYPES
+    val inTypeView = filter == FileFilter.PHOTOS || selectedExtension != null || viewMode == UsageViewMode.TYPES
     fun returnToFolder(mode: UsageViewMode = browseMode) {
         selectedExtension = null
         search = ""
@@ -198,12 +201,12 @@ internal fun UsageScreen(
         included
     }
 
-    val children = remember(scan, safeFolder, search, filter, selectedExtension) {
+    val candidates = remember(scan, safeFolder, search, filter, selectedExtension) {
         val q = search.trim().lowercase()
         val matches = scan.entries.withIndex()
             .filter { (index, e) ->
                 val ext = selectedExtension
-                (if (ext == null && (filter == FileFilter.MODELS || filter == FileFilter.SIMILAR)) inFolder[index] else if (ext == null) e.parent == safeFolder else inFolder[index] && !e.folder && fileExtension(e.name) == ext) &&
+                (if (ext == null && (filter == FileFilter.PHOTOS || filter == FileFilter.MODELS || filter == FileFilter.SIMILAR)) inFolder[index] else if (ext == null) e.parent == safeFolder else inFolder[index] && !e.folder && fileExtension(e.name) == ext) &&
                     matchesFilter(e, filter) &&
                     (q.isEmpty() || e.name.lowercase().contains(q))
             }
@@ -213,6 +216,14 @@ internal fun UsageScreen(
             val counts = matches.groupingBy { key(it.value) }.eachCount()
             matches.filter { counts.getValue(key(it.value)) > 1 }
         }
+    }
+    var compared by remember(candidates, filter) { mutableIntStateOf(0) }
+    val children = if (filter != FileFilter.PHOTOS) candidates else key(candidates, tree) {
+        produceState<List<IndexedValue<Entry>>>(emptyList()) {
+            value = withContext(Dispatchers.Default) {
+                similarPhotos(context, tree, candidates) { compared = it }
+            }
+        }.value
     }
     val parentTotal = current.total.coerceAtLeast(1L)
     val maxChildTotal = children.firstOrNull()?.value?.total?.coerceAtLeast(1L) ?: 1L
@@ -249,7 +260,7 @@ internal fun UsageScreen(
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (active) c.primary else Color.Transparent)
                             .clickable {
-                                if (inTypeView || m == UsageViewMode.TYPES) returnToFolder(m)
+                                if (selectedExtension != null || viewMode == UsageViewMode.TYPES || m == UsageViewMode.TYPES) returnToFolder(m)
                                 else {
                                     viewMode = m
                                     browseMode = m
@@ -387,6 +398,11 @@ internal fun UsageScreen(
             }
         }
 
+        if (filter == FileFilter.PHOTOS) {
+            Text(if (compared < candidates.size) "Comparing photos · $compared / ${candidates.size}" else
+                "${children.size} visual matches · Review before deleting. Unreadable photos skipped.",
+                color = c.primary, fontSize = 12.sp)
+        }
         if (filter == FileFilter.SIMILAR) Text("Size and extension match only. Verify in Duplicates.", color = c.muted, fontSize = 12.sp)
         if (viewMode != UsageViewMode.TYPES) {
                 val scope = rememberCoroutineScope()
@@ -468,7 +484,7 @@ internal fun UsageScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (children.isEmpty()) {
+                    if (children.isEmpty() && (filter != FileFilter.PHOTOS || compared == candidates.size)) {
                         item {
                             Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                                 Text("No matching items in this folder.", color = c.dim, fontSize = 13.sp)
@@ -778,4 +794,51 @@ private fun UsageItemActions(
         DropdownMenuItem(text = { Text(if (entry.folder) "Inspect folder" else "Preview file") },
             onClick = onPreview)
     }
+}
+
+internal suspend fun similarPhotos(
+    context: android.content.Context, tree: android.net.Uri?, entries: List<IndexedValue<Entry>>,
+    progress: (Int) -> Unit
+): List<IndexedValue<Entry>> {
+    class Group(val grid: IntArray, val items: MutableList<IndexedValue<Entry>>)
+    val groups = mutableListOf<Group>()
+    val bins = Array(16) { mutableListOf<Group>() }
+    entries.forEachIndexed { index, item ->
+        val entry = item.value
+        val bitmap = if (entry.isProtected) null else
+            loadDownsampledBitmap(context, entry, entry.documentUri(tree), 128)
+        if (bitmap != null) {
+            val grid = IntArray(192)
+            val counts = IntArray(64)
+            val w = bitmap.width
+            val h = bitmap.height
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            bitmap.recycle()
+            if (w >= 8 && h >= 8) {
+                pixels.forEachIndexed { i, pixel ->
+                    val cell = (i / w * 8 / h) * 8 + i % w * 8 / w
+                    counts[cell]++
+                    for (c in 0..2) grid[cell * 3 + c] += (pixel ushr (c * 8)) and 255
+                }
+                for (i in grid.indices) grid[i] /= counts[i / 3]
+                val bin = grid.sum() / 192 / 16
+                val group = (maxOf(0, bin - 1)..minOf(15, bin + 1)).asSequence()
+                    .flatMap { bins[it].asSequence() }.firstOrNull { candidate ->
+                        var error = 0
+                        grid.indices.all { i ->
+                            error += kotlin.math.abs(grid[i] - candidate.grid[i])
+                            error <= 16 * 192
+                        }
+                    }
+                if (group != null) group.items.add(item) else {
+                    val fresh = Group(grid, mutableListOf(item))
+                    groups.add(fresh)
+                    bins[bin].add(fresh)
+                }
+            }
+        }
+        if (index % 10 == 0 || index == entries.lastIndex) progress(index + 1)
+    }
+    return groups.filter { it.items.size > 1 }.flatMap { it.items }
 }

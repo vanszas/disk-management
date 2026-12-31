@@ -189,6 +189,10 @@ pub(super) fn load_gallery_thumbnail(path: &Path) -> Option<egui::ColorImage> {
     load_shell_image(path, 224, 144, false, true)
 }
 
+pub(super) fn photo_sample(path: &Path) -> Option<egui::ColorImage> {
+    load_shell_image(path, 96, 96, false, true)
+}
+
 pub(super) fn load_shell_icon(path: &Path) -> Option<egui::ColorImage> {
     load_shell_image(path, 32, 32, true, false)
 }
@@ -230,7 +234,7 @@ fn load_shell_image(path: &Path, width: i32, height: i32, icon_only: bool, bound
             SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK
         };
         unsafe { factory.GetImage(size, flags) }
-            .or_else(|_| unsafe { factory.GetImage(size, SIIGBF_RESIZETOFIT) })
+            .or_else(|err| if bounded && width == 96 { Err(err) } else { unsafe { factory.GetImage(size, SIIGBF_RESIZETOFIT) } })
             .ok()?
     };
 

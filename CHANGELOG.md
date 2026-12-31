@@ -4,6 +4,11 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.7.2] - Windows and Android
+
+- Choose Similar photos in Overview or Disk Usage to compare image content across file sizes and formats. Matching runs locally and skips unreadable images.
+- Review nearby matches before deleting. This is a visual estimate, not proof of identical files. Same-size media remains available separately.
+
 ## [0.7.1] - Windows and Android
 
 - Storage detective now leads Overview on both platforms. Review growth, cleanup and duplicates directly from the dashboard.

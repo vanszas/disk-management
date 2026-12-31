@@ -427,6 +427,22 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an Android sender"]
+    fn android_live_receiver() {
+        let dir = PathBuf::from(env::var_os("DM_RECEIVE").unwrap());
+        let srv = start_offload_server_in(dir.clone(), 0).unwrap();
+        fs::write(dir.join("connection.txt"), format!("{} {}", srv.port, srv.pin)).unwrap();
+        for _ in 0..180 {
+            if !srv.received_snapshot().is_empty() {
+                assert_eq!(fs::read(dir.join("a.bin")).unwrap(), b"abc");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("No Android upload");
+    }
+
+    #[test]
     fn offload_server_validates_pin_and_verifies_sha256_upload() {
         let dir = env::temp_dir().join(format!("dm-offload-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

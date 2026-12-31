@@ -57,6 +57,7 @@ internal fun OverviewScreen(
     onCancelScan: () -> Unit,
     onToggleFocusBar: () -> Unit,
     onOpenCleanup: () -> Unit,
+    onPhotos: () -> Unit,
     onOpenDuplicates: () -> Unit,
     onOpenGrowth: () -> Unit,
     onDrillFolder: (Int) -> Unit,
@@ -221,6 +222,9 @@ internal fun OverviewScreen(
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PillChip(text = if (scan == null) "Scan for similar photos" else "Similar photos", selected = true, modifier = Modifier.height(48.dp), onClick = {
+                            if (scan != null) onPhotos() else if (hasAllFilesAccess) onScanFullStorage() else onRequestAllFilesAccess()
+                        })
                         PillChip(text = "Cleanup", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenCleanup)
                         PillChip(text = "Growth", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenGrowth)
                         PillChip(text = "Duplicates", selected = false, modifier = Modifier.height(48.dp), onClick = onOpenDuplicates)

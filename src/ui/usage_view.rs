@@ -159,6 +159,15 @@ impl UsageView {
         }
     }
 
+    pub fn show_photos(&mut self) {
+        if let Some((root, _)) = self.scope.clone() { self.navigate_to(root); }
+        self.selection.clear();
+        self.unfilter(ViewMode::Gallery);
+        self.kind = Some(":photos".into());
+        self.page = 0;
+        self.dirty = true;
+    }
+
     fn unfilter(&mut self, mode: ViewMode) -> bool {
         let changed = self.kind.is_some() || !self.search.is_empty();
         self.kind = None;
@@ -578,7 +587,7 @@ impl UsageView {
             super::theme::loading_bar(
                 ui,
                 pct,
-                "Loading Disk Usage",
+                if self.kind.as_deref() == Some(":photos") { "Comparing photo pixels" } else { "Loading Disk Usage" },
                 Some("Reading saved scan index..."),
             );
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
@@ -760,6 +769,9 @@ impl UsageView {
                 ""
             }
         ));
+        if self.kind.as_deref() == Some(":photos") {
+            ui.weak("Visual matches appear together. Review each photo before deleting. Unreadable photos are skipped.");
+        }
         if self.kind.as_deref() == Some(":similar") {
             ui.weak("Same size and extension only. Check content in Duplicates before deleting.");
         }
@@ -1640,6 +1652,7 @@ const CATEGORIES: &[(&str, &str, &str)] = &[
     (":documents", "Documents", "pdf doc docx xls xlsx ppt pptx txt md csv rtf odt ods odp epub"),
     (":archives", "Archives", "zip rar 7z tar gz bz2 xz zst tgz"),
     (":apps", "Apps & installers", "exe msi msix appx apk dll"),
+    (":photos", "Similar photos", "jpg jpeg png webp heic bmp gif avif"),
     (":similar", "Same-size media", "jpg jpeg png webp heic mp4 mov mkv webm"),
     (AI_MODELS_FILTER, "AI models", ""),
 ];
@@ -1791,6 +1804,57 @@ fn recycle_selected(items: BTreeMap<PathBuf, bool>) -> (Vec<PathBuf>, Vec<String
     (removed, errors)
 }
 
+// Index by mean brightness. A match within 16 levels per channel
+// must be in this bin or a neighboring bin (triangle inequality).
+fn photo_groups(rows: Vec<(PathBuf, u64, bool)>) -> Vec<(PathBuf, u64, bool)> {
+    let mut groups = Vec::<([i32; 192], Vec<_>)>::new();
+    let mut bins = vec![Vec::<usize>::new(); 16];
+    for row in rows {
+        let Some(image) = super::preview::photo_sample(&row.0) else { continue };
+        let [w, h] = image.size;
+        if w < 8 || h < 8 { continue; }
+        let mut grid = [0; 192];
+        let mut counts = [0; 64];
+        for (i, pixel) in image.pixels.iter().enumerate() {
+            let cell = (i / w * 8 / h) * 8 + i % w * 8 / w;
+            counts[cell] += 1;
+            for (c, v) in pixel.to_array()[..3].iter().enumerate() {
+                grid[cell * 3 + c] += i32::from(*v);
+            }
+        }
+        for (i, v) in grid.iter_mut().enumerate() { *v /= counts[i / 3]; }
+        let bin = grid.iter().sum::<i32>() as usize / 192 / 16;
+        let found = bins[bin.saturating_sub(1)..=(bin + 1).min(15)].iter().flatten().find(|&&id| {
+            let mut error = 0;
+            for (a, b) in grid.iter().zip(&groups[id].0) {
+                error += (a - b).abs();
+                if error > 16 * 192 { return false; }
+            }
+            true
+        });
+        if let Some(&id) = found {
+            groups[id].1.push(row);
+        } else {
+            bins[bin].push(groups.len());
+            groups.push((grid, vec![row]));
+        }
+    }
+    groups.into_iter().filter(|(_, g)| g.len() > 1).flat_map(|(_, g)| g).collect()
+}
+
+#[test]
+#[ignore = "requires synthetic photo fixtures"]
+fn photo_fixture() {
+    let dir = PathBuf::from(std::env::var_os("DM_PHOTOS").unwrap());
+    let rows = ["original.png", "scaled.jpg", "different.png"].map(|name| {
+        let path = dir.join(name);
+        let size = path.metadata().unwrap().len();
+        (path, size, false)
+    });
+    assert_ne!(rows[0].1, rows[1].1);
+    assert_eq!(photo_groups(rows.to_vec()), rows[..2]);
+}
+
 fn summarize(
     capture: &growth::Capture,
     folder: &Path,
@@ -1842,6 +1906,11 @@ fn summarize(
     }
     rows.extend(entries.into_iter().map(|(path, (bytes, folder))| (path, bytes, folder)));
     rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    if filter == Some(":photos") {
+        rows = photo_groups(rows);
+        bytes = rows.iter().map(|row| row.1).sum();
+        files = rows.len();
+    }
     if filter == Some(":similar") {
         let key = |path: &Path, size| (size, path.extension().unwrap_or_default().to_ascii_lowercase());
         let mut counts = std::collections::HashMap::new();

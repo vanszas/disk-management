@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
         val c = LocalDmColors.current
         val scope = rememberCoroutineScope()
 
+        var photosRequested by remember { mutableStateOf(false) }
         var tab by remember { mutableStateOf(NavTab.OVERVIEW) }
         var moreSection by remember { mutableStateOf(MoreSection.HEAVY) }
         var hasAllFilesAccess by remember { mutableStateOf(StorageAccess.hasAllFilesAccess(this@MainActivity)) }
@@ -777,6 +778,7 @@ class MainActivity : ComponentActivity() {
                             settings.edit().putBoolean("focus_bar", next).apply()
                         },
                         onOpenCleanup = { tab = NavTab.CLEANUP },
+                        onPhotos = { photosRequested = true; navigateToFolder(0) },
                         onOpenDuplicates = { tab = NavTab.DUPLICATES },
                         onOpenGrowth = {
                             moreSection = MoreSection.GROWTH
@@ -797,6 +799,7 @@ class MainActivity : ComponentActivity() {
                     )
 
                     NavTab.USAGE -> UsageScreen(
+                        startPhotos = photosRequested, onPhotosStarted = { photosRequested = false },
                         lanHost = lanHost, lanPin = lanPin,
                         scan = scan,
                         currentFolder = folder,

@@ -51,6 +51,7 @@ pub struct OverviewOut {
     pub on_open_perf: bool,
     pub on_open_ram: bool,
     pub on_open_cleanup: bool,
+    pub on_photos: bool,
     pub on_receiver: bool,
     pub on_duplicates: bool,
     pub on_open_growth: bool,
@@ -163,6 +164,7 @@ pub fn render_overview(
             }
             out.on_open_cleanup = toolbar_btn(ui, "Review cleanup", BtnStyle::Safe, true).clicked();
             out.on_open_growth = toolbar_btn(ui, "Growth", BtnStyle::Secondary, true).clicked();
+            out.on_photos = toolbar_btn(ui, "Similar photos", BtnStyle::Accent, state.report.is_some()).clicked();
             out.on_duplicates = toolbar_btn(ui, "Duplicates", BtnStyle::Secondary, true).clicked();
             out.on_open_perf = toolbar_btn(ui, "Health", BtnStyle::Secondary, true).clicked();
             out.on_receiver = toolbar_btn(ui, "Wi-Fi receiver", BtnStyle::Secondary, true).clicked();

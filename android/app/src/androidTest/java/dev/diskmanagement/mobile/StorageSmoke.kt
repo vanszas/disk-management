@@ -16,10 +16,12 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.runBlocking
 
 class StorageSmoke : Instrumentation() {
+    private var receiver: String? = null
     private var navigationOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        receiver = arguments?.getString("receiver")
         navigationOnly = arguments?.getString("navigationOnly") == "true"
         start()
     }
@@ -68,6 +70,22 @@ class StorageSmoke : Instrumentation() {
             val first = java.io.File(fixture, "a.bin").apply { writeText("abc") }
             val keeper = java.io.File(fixture, "b.bin").apply { writeText("abc") }
             try {
+                receiver?.split(" ")?.let { (host, pin) ->
+                    testLanReceiver(host, pin).getOrThrow()
+                    offloadFileToPc(first, host, pin) { _, _ -> }.getOrThrow()
+                    check(first.readText() == "abc")
+                }
+                val photos = listOf(128, 64, 128).mapIndexed { i, side ->
+                    val bmp = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
+                    for (x in 0 until side) for (y in 0 until side)
+                        bmp.setPixel(x, y, if ((x < side / 2) xor (i == 2)) -1 else android.graphics.Color.BLACK)
+                    val file = java.io.File(fixture, if (i == 1) "small.jpg" else "$i.png")
+                    file.outputStream().use { bmp.compress(if (i == 1) android.graphics.Bitmap.CompressFormat.JPEG else android.graphics.Bitmap.CompressFormat.PNG, 85, it) }
+                    Entry(file.name, 0, file.name, false, file.length(), path = file.path)
+                }
+                check(photos[0].total != photos[1].total)
+                check(runBlocking { similarPhotos(targetContext, null, photos.withIndex().toList()) {} }.map { it.index } == listOf(0, 1))
+                photos.forEach { java.io.File(it.path!!).delete() }
                 val hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
                 for ((size, digest) in listOf(3 to hash, 2 to hash, 3 to "bad")) {
                     java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->

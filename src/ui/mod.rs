@@ -2217,7 +2217,10 @@ impl DiskApp {
                         if out.on_snapshot_saved.is_some() {
                             saved_snapshot = out.on_snapshot_saved;
                         }
-                        if open_types {
+                        if out.on_photos {
+                            self.usage_view.show_photos();
+                        }
+                        if open_types || out.on_photos {
                             self.active_tab = Tab::Usage;
                         }
                         if let Some((path, bytes)) = self.usage_view.take_overview_preview() {
