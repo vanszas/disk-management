@@ -2219,6 +2219,11 @@ impl DiskApp {
                         if out.on_snapshot_saved.is_some() {
                             saved_snapshot = out.on_snapshot_saved;
                         }
+                        if let Some((path, bytes)) = out.preview {
+                            let (path, bytes, folder, _) = self.resolve_usage_preview(path, bytes, false);
+                            self.spotlight_status = None;
+                            self.spotlight = Some(preview::SpotlightTarget::from_path(path, bytes, folder, None));
+                        }
                         if out.on_photos {
                             self.usage_view.show_photos();
                         }

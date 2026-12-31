@@ -72,6 +72,11 @@ class StorageSmoke : Instrumentation() {
             try {
                 receiver?.split(" ")?.let { (host, pin) ->
                     testLanReceiver(host, pin).getOrThrow()
+                    val received = receivePcFile(targetContext, host, pin).getOrThrow()
+                    try {
+                        check(targetContext.contentResolver.openInputStream(received)?.bufferedReader()?.use { it.readText() } == "download fixture")
+                        check(receivePcFile(targetContext, host, pin).isFailure)
+                    } finally { targetContext.contentResolver.delete(received, null, null) }
                     offloadFileToPc(first, host, pin) { _, _ -> }.getOrThrow()
                     check(first.readText() == "abc")
                 }
@@ -219,10 +224,18 @@ class StorageSmoke : Instrumentation() {
         node("readme.txt")
         node("Fixture folder")
         fun longPress(text: String) {
+            uiAutomation.waitForIdle(300, 5000)
             var item: AccessibilityNodeInfo? = node(text)
             while (item != null && !item.isLongClickable) item = item.parent
             check(item?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true) { "Cannot long press $text" }
         }
+        click("Grid")
+        uiAutomation.waitForIdle(300, 5000)
+        node("sample.JPG")
+        longPress("sample.JPG")
+        node("Delete selected (1)")
+        click("Done")
+        click("List")
         longPress("sample.JPG")
         node("Delete selected (1)")
         longPress("Nested fixture folder")
@@ -247,6 +260,12 @@ class StorageSmoke : Instrumentation() {
                 }
             }
         }
+        node("View all 4 types")
+        click("Images")
+        node("← File types")
+        node("sample.JPG")
+        click("← File types")
+        click("← Overview")
         click("View all 4 types")
         node("← Overview")
         click(".jpg")

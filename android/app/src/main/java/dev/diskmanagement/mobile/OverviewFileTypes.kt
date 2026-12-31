@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class FileTypeSummary(val extension: String, val bytes: Long, val count: Int) {
+internal data class FileTypeSummary(val extension: String, val bytes: Long, val count: Int, val category: FileFilter? = null) {
     val name: String get() = if (extension == "(no ext)") "No extension" else extension
 }
 
@@ -49,6 +49,15 @@ internal fun OverviewFileTypes(
             !hasScan -> Text("Scan storage to see which file types use the most space.", color = c.muted)
             types == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.primary)
             else -> {
+                val groups = remember(types) {
+                    listOf(FileFilter.VIDEO, FileFilter.IMAGE, FileFilter.AUDIO, FileFilter.DOCS, FileFilter.APK, FileFilter.MODELS).mapNotNull { category ->
+                        val included = types.filter { matchesFilter(Entry("", 0, "x" + it.extension, false, 0L), category) }
+                        if (included.isEmpty()) null else FileTypeSummary(category.label, included.sumOf { it.bytes }, included.sumOf { it.count }, category)
+                    }.sortedByDescending { it.bytes }
+                }
+                if (query.isBlank()) groups.forEach { group ->
+                    FileTypeRow(group.name, group.count.toString() + " files", group.bytes) { onType(group) }
+                }
                 TypeSearch(query, onQuery)
                 val matches = remember(types, query) { types.filter { it.name.contains(query.trim(), true) } }
                 if (matches.isEmpty()) Text("No matching file types.", color = c.muted, modifier = Modifier.padding(vertical = 12.dp))
@@ -75,7 +84,7 @@ internal fun FileTypeBrowser(
         value = withContext(Dispatchers.Default) {
             val extension = selected?.extension ?: return@withContext emptyList()
             scan?.entries.orEmpty()
-                .filter { !it.folder && fileExtension(it.name) == extension && it.name.contains(fileQuery.trim(), true) }
+                .filter { !it.folder && (selected.category?.let { category -> matchesFilter(it, category) } ?: (fileExtension(it.name) == extension)) && it.name.contains(fileQuery.trim(), true) }
                 .sortedByDescending { it.total }
         }
     }

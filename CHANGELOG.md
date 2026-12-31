@@ -4,6 +4,12 @@ This file explains what changed in each DiskManagement update and what you may n
 
 For maintainers: add user-visible changes under **Unreleased**, then move them into a versioned section before tagging a release. Describe what changed, any steps users need to take, and any known limitations.
 
+## [0.7.6] - Windows and Android
+
+- Overview replaces shortcut tiles with storage categories, large files and space recovery details. Open a category to inspect its files.
+- Review older files by modification date. This does not establish when you last opened them. Estimates depend on scan coverage.
+- Android Disk Usage adds a grid. Windows can offer a selected file to Android over trusted LAN. Transfers are unencrypted. Keep your PIN private.
+
 ## [0.7.3] - Windows and Android
 
 - Overview now puts storage usage first. Find cleanup, growth and photo tools in a responsive grid.

@@ -34,6 +34,53 @@ internal fun testLanReceiver(baseUrl: String, pin: String): Result<String> = run
     }
 }
 
+internal fun receivePcFile(context: android.content.Context, host: String, pin: String, progress: (Int) -> Unit = {}) = runCatching {
+    require(android.os.Build.VERSION.SDK_INT >= 29) { "Receiving requires Android 10 or later." }
+    val conn = URL(normalizeLanBaseUrl(host) + "/download").openConnection() as HttpURLConnection
+    val resolver = context.contentResolver
+    try {
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 5000
+        conn.readTimeout = 30000
+        conn.setRequestProperty("X-DM-Token", pin.trim())
+        check(conn.responseCode == 200) { "Check PIN and offer a file on Windows." }
+        val name = requireNotNull(conn.getHeaderField("X-DM-Filename"))
+        require(name.isNotBlank() && name !in listOf(".", "..") && name.none { it == '/' || it.code == 92 || it.isISOControl() })
+        val size = conn.contentLengthLong - 32
+        require(size >= 0)
+        val values = android.content.ContentValues().apply {
+            put("_display_name", name)
+            put("is_pending", 1)
+        }
+        val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        try {
+            val hash = MessageDigest.getInstance("SHA-256")
+            java.io.DataInputStream(conn.inputStream.buffered()).use { input ->
+                requireNotNull(resolver.openOutputStream(uri)).use { out ->
+                    val buffer = ByteArray(131072)
+                    var left = size
+                    while (left > 0) {
+                        val n = minOf(left, buffer.size.toLong()).toInt()
+                        input.readFully(buffer, 0, n)
+                        hash.update(buffer, 0, n)
+                        out.write(buffer, 0, n)
+                        left -= n
+                        progress(((size - left) * 100 / size).toInt())
+                    }
+                }
+                check(hash.digest().contentEquals(ByteArray(32).also { input.readFully(it) })) { "Checksum mismatch" }
+            }
+            values.clear()
+            values.put("is_pending", 0)
+            check(resolver.update(uri, values, null, null) == 1)
+            uri
+        } catch (e: Throwable) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+    } finally { conn.disconnect() }
+}
+
 private fun fileSha256Hex(file: File): String {
     NativeCore.sha256Hex(file.absolutePath)?.let { return it }
     val digest = MessageDigest.getInstance("SHA-256")

@@ -408,6 +408,7 @@ impl UsageView {
     pub fn render_overview_types(&mut self, ui: &mut egui::Ui, root: &Path, fast: bool) -> bool {
         self.prepare(ui.ctx(), root, fast);
         let mut selection = None;
+        let mut category = None;
         let mut browse_all = false;
         let mut close_results = false;
         let mut open_matches = false;
@@ -419,6 +420,24 @@ impl UsageView {
                 ui.label(egui::RichText::new(root.display().to_string()).small().weak());
             });
             if let Some(stats) = &self.root_types {
+                let mut totals = [0u64; 6];
+                for stat in stats.iter() {
+                    if let Some(i) = CATEGORIES[..6].iter().position(|c| c.2.split_whitespace().any(|ext| ext.eq_ignore_ascii_case(extension_key(stat)))) {
+                        totals[i] += stat.bytes;
+                    }
+                }
+                let mut order = [0,1,2,3,4,5];
+                order.sort_by_key(|&i| std::cmp::Reverse(totals[i]));
+                let total = stats.iter().map(|s| s.bytes).sum::<u64>().max(1);
+                ui.add_space(8.);
+                for i in order.into_iter().filter(|&i| totals[i] > 0) {
+                    let (key, name, _) = CATEGORIES[i];
+                    ui.horizontal(|ui| {
+                        if ui.add_sized([126.,28.],egui::Button::new(name)).clicked() { category = Some(key); }
+                        ui.add(egui::ProgressBar::new(totals[i] as f32 / total as f32).desired_width((ui.available_width()-100.).max(12.)).desired_height(6.));
+                        ui.strong(format_bytes(totals[i]));
+                    });
+                }
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
@@ -495,6 +514,13 @@ impl UsageView {
         }
         if close_results {
             self.overview_extension = None;
+        }
+        if let Some(key) = category {
+            self.navigate_to(root.to_owned());
+            self.unfilter(ViewMode::Gallery);
+            self.kind = Some(key.into());
+            self.request(ui.ctx());
+            return true;
         }
         if browse_all || selection.is_some() {
             self.navigate_to(root.to_owned());
@@ -2196,7 +2222,7 @@ mod tests {
                 assert!(!texts.iter().any(|label| label.galley.text().starts_with(".txt")));
             }
             let label = texts.iter().rfind(|label| label.galley.text() == ".jpg").unwrap();
-            let size = output.shapes.iter().find_map(|shape| match &shape.shape {
+            let size = output.shapes.iter().rev().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text() == "500 B" => Some((text, shape.clip_rect)),
                 _ => None,
             }).unwrap();

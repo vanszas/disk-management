@@ -27,6 +27,7 @@ pub struct OffloadServerHandle {
     pub local_ip: String,
     pub pin: String,
     pub offload_dir: PathBuf,
+    pub offer: Arc<Mutex<Option<(String, File)>>>,
     stop: Arc<AtomicBool>,
     received: Arc<Mutex<Vec<ReceivedOffloadFile>>>,
 }
@@ -44,6 +45,7 @@ impl OffloadServerHandle {
     }
 
     pub fn stop(&self) {
+        self.offer.lock().unwrap().take();
         self.stop.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect_timeout(
             &SocketAddr::from(([127, 0, 0, 1], self.port)),
@@ -79,13 +81,8 @@ pub fn default_offload_dir() -> PathBuf {
     dir
 }
 
-fn generate_pin() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(424242);
-    let val = (nanos ^ (std::process::id() as u64).wrapping_mul(2654435761)) % 900_000 + 100_000;
-    format!("{val:06}")
+fn generate_pin() -> Result<String, String> {
+    getrandom::u32().map(|n| format!("{:06}", 100000 + n % 900000)).map_err(|e| e.to_string())
 }
 
 fn sanitize_filename(raw: &str) -> String {
@@ -194,7 +191,9 @@ fn handle_client(
     mut stream: TcpStream,
     expected_pin: &str,
     offload_dir: &Path,
-    received: &Arc<Mutex<Vec<ReceivedOffloadFile>>>,
+    received: &std::sync::Arc<Mutex<Vec<ReceivedOffloadFile>>>,
+    offer: &Mutex<Option<(String, File)>>,
+    attempts: &std::sync::atomic::AtomicUsize,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
@@ -210,11 +209,37 @@ fn handle_client(
     let token_ok = headers
         .get("x-dm-token")
         .is_some_and(|t| t.trim() == expected_pin);
+    if attempts.load(Ordering::Relaxed) >= 10 {
+        write_http_response(&mut stream, "429 Too Many Requests", "{}");
+        return;
+    }
     if !token_ok {
+        attempts.fetch_add(1, Ordering::Relaxed);
         write_http_response(&mut stream, "401 Unauthorized", r#"{"ok":false,"error":"Invalid PIN token"}"#);
         return;
     }
 
+    if method == "GET" && target == "/download" {
+        let Some((name, mut file)) = offer.lock().unwrap().take() else {
+            write_http_response(&mut stream, "404 Not Found", "{}");
+            return;
+        };
+        let Ok(meta) = file.metadata() else { return };
+        let mut left = meta.len();
+        if left > MAX_UPLOAD_BYTES { return; }
+        let safe = sanitize_filename(&name);
+        if write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-DM-Filename: {}\r\nConnection: close\r\n\r\n", left+32, safe).is_err() { return; }
+        let mut hash = Sha256::new();
+        let mut buf = [0; 65536];
+        while left > 0 {
+            let Ok(n) = file.read(&mut buf[..left.min(65536) as usize]) else { return };
+            if n == 0 || stream.write_all(&buf[..n]).is_err() { return; }
+            hash.update(&buf[..n]);
+            left -= n as u64;
+        }
+        let _ = stream.write_all(&hash.finalize());
+        return;
+    }
     if method == "GET" && target.starts_with("/ping") {
         write_http_response(
             &mut stream,
@@ -384,7 +409,10 @@ pub fn start_offload_server_in(
         .map(|a| a.port())
         .map_err(|e| format!("Failed reading bound port: {e}"))?;
 
-    let pin = generate_pin();
+    let pin = generate_pin()?;
+    let offer = Arc::new(Mutex::new(None));
+    let offered = offer.clone();
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let local_ip = detect_lan_ipv4();
     let stop = Arc::new(AtomicBool::new(false));
     let received = Arc::new(Mutex::new(Vec::new()));
@@ -402,8 +430,10 @@ pub fn start_offload_server_in(
             let p = pin_c.clone();
             let d = dir_c.clone();
             let r = Arc::clone(&rec_c);
+            let offer = offered.clone();
+            let attempts = failures.clone();
             thread::spawn(move || {
-                handle_client(stream, &p, &d, &r);
+                handle_client(stream, &p, &d, &r, &offer, &attempts);
             });
         }
     });
@@ -413,6 +443,7 @@ pub fn start_offload_server_in(
         local_ip,
         pin,
         offload_dir,
+        offer,
         stop,
         received,
     })
@@ -431,6 +462,8 @@ mod tests {
     fn android_live_receiver() {
         let dir = PathBuf::from(env::var_os("DM_RECEIVE").unwrap());
         let srv = start_offload_server_in(dir.clone(), 0).unwrap();
+        fs::write(dir.join("fixture.bin"), b"download fixture").unwrap();
+        *srv.offer.lock().unwrap() = Some(("fixture.bin".into(), File::open(dir.join("fixture.bin")).unwrap()));
         fs::write(dir.join("connection.txt"), format!("{} {}", srv.port, srv.pin)).unwrap();
         for _ in 0..180 {
             if !srv.received_snapshot().is_empty() {

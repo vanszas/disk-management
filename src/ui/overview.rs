@@ -51,6 +51,7 @@ pub struct OverviewOut {
     pub on_open_perf: bool,
     pub on_open_ram: bool,
     pub on_open_cleanup: bool,
+    pub preview: Option<(PathBuf, u64)>,
     pub on_photos: bool,
     pub on_receiver: bool,
     pub on_duplicates: bool,
@@ -603,9 +604,14 @@ pub fn render_overview(
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Quick actions").size(17.0).strong());
-            if let Some(report) = state.report {
-                ui.colored_label(accent(), format!("{} · {} to review", report.scanned_drive, format_bytes(safe_total)));
+            ui.label(RichText::new("Space recovery").size(17.).strong());
+            if state.report.is_some() {
+                ui.colored_label(accent(), format!("{} to review", format_bytes(safe_total)));
+                out.on_open_cleanup |= ui.button("Review cleanup").clicked();
+                out.on_duplicates |= ui.button("Compare duplicates").clicked();
+                out.on_photos |= ui.button("Compare photos").clicked();
+            } else {
+                ui.weak("Scan a drive to see recovery estimates.");
             }
         });
         if let (Some(rep), Some(prev)) = (state.report, state.prev_snapshot)
@@ -629,35 +635,50 @@ pub fn render_overview(
             }
         }
         ui.add_space(8.0);
-        use super::icons::{draw_nav_icon, NavIcon};
-        let c = super::theme::colors();
-        let actions = [
-            ("Cleanup", NavIcon::Cleanup, &mut out.on_open_cleanup),
-            ("Growth", NavIcon::Growth, &mut out.on_open_growth),
-            ("Similar photos", NavIcon::DiskUsage, &mut out.on_photos),
-            ("Duplicates", NavIcon::Duplicates, &mut out.on_duplicates),
-            ("Health", NavIcon::GpuVram, &mut out.on_open_perf),
-            ("Wi-Fi receiver", NavIcon::Network, &mut out.on_receiver),
-        ];
-        let w = ui.available_width();
-        let cols = if w >= 720.0 { 6 } else if w >= 360.0 { 3 } else if w >= 230.0 { 2 } else { 1 };
-        let width = (w + 8.0) / cols as f32 - 8.0;
-        egui::Grid::new("overview_actions").num_columns(cols).spacing([8.,8.]).show(ui, |ui| {
-            for (i, (title, icon, clicked)) in actions.into_iter().enumerate() {
-                let (r, response) = ui.allocate_exact_size(egui::vec2(width, 60.), egui::Sense::click());
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-                let active = response.hovered() || response.has_focus();
-                ui.painter().rect_filled(r, 8., if active { c.primary_subtle } else { c.elevated });
-                draw_nav_icon(ui.painter(), egui::Rect::from_center_size(r.center() - egui::vec2(0.,10.), egui::vec2(18.,18.)), icon, accent());
-                ui.painter().text(r.center() + egui::vec2(0.,12.), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(13.), c.foreground);
-                *clicked |= response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                if (i+1) % cols == 0 { ui.end_row(); }
+        if let Some(report) = state.report {
+            if let Some(prev) = state.prev_snapshot.filter(|p| p.drive.eq_ignore_ascii_case(&report.scanned_drive)) {
+                let elapsed = report.scanned_at.unwrap_or_else(chrono::Local::now) - prev.saved_at;
+                let delta = report.total_scanned_bytes as i128 - prev.total_scanned_bytes as i128;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Scanned size change  {}{}", if delta < 0 { "-" } else { "+" }, format_bytes(delta.unsigned_abs() as u64)));
+                    if elapsed.num_hours() >= 24 && delta > 0 && let Some(d) = selected_drive_info.filter(|d| report.scanned_drive.eq_ignore_ascii_case(&format!("{}:\\", d.letter))) {
+                        let days = d.free_bytes as f64 * elapsed.num_hours() as f64 / (24. * delta as f64);
+                        ui.weak(format!("At this growth rate: ~{days:.0} days of free space"));
+                    }
+                    out.on_open_growth |= ui.button("Compare scans").clicked();
+                });
             }
-        });
+        }
     });
     ui.add_space(8.0);
-
     render_types(ui, state.selected_drive);
+    if let Some(report) = state.report.filter(|r| !r.heavy_files.is_empty()) {
+        ui.add_space(8.);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let key = ui.scope_id().with("old_files");
+            let mut old = ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Largest files");
+                if ui.checkbox(&mut old, "Unmodified for 90+ days").changed() {
+                    ui.data_mut(|d| d.insert_temp(key, old));
+                }
+                out.on_receiver = ui.button("Wi-Fi transfer").clicked();
+            });
+            let cutoff = chrono::Local::now() - chrono::Duration::days(90);
+            let mut shown = 0;
+            for file in report.heavy_files.iter().filter(|f| !old || f.modified.is_some_and(|t| t <= cutoff)).take(5) {
+                shown += 1;
+                ui.horizontal(|ui| {
+                    ui.colored_label(accent(), format_bytes(file.size_bytes));
+                    if ui.add(egui::Label::new(&file.name).truncate().sense(Sense::click())).on_hover_text(file.path.display().to_string()).clicked() {
+                        out.preview = Some((file.path.clone(), file.size_bytes));
+                    }
+                });
+            }
+            if shown == 0 { ui.weak("No matches in the heavy file sample."); }
+        });
+    }
     ui.add_space(8.0);
 
     // --- ROW 2: Compute Donut + Memory/VRAM Donut + Reclaimable Capsule Bars ---

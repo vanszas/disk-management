@@ -2,6 +2,7 @@
 
 package dev.diskmanagement.mobile
 
+import androidx.compose.material3.TextButton
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -334,32 +335,39 @@ internal fun OverviewScreen(
                 }
             }
 
-            item(key = "quick-actions") {
+            item(key = "large-files") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Quick actions", color = c.fg, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    @Composable
-                    fun RowScope.Action(icon: NavTab, title: String, detail: String, click: () -> Unit) {
-                        Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
-                            .background(c.surface).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = click)
-                            .padding(14.dp)) {
-                            NavTabIcon(icon, c.primary, 21.dp)
-                            Spacer(Modifier.height(8.dp))
-                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.fg)
-                            Text(detail, fontSize = 12.sp, color = c.muted)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
-                        Action(NavTab.CLEANUP, "Cleanup", if (scan == null) "Review files" else fmtBytes(reclaimableSafeBytes) + " to review", onOpenCleanup)
-                        Action(NavTab.OVERVIEW, "Growth", if (spikes.isEmpty()) "Compare scans" else spikes.size.toString() + " alerts", onOpenGrowth)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
-                        Action(NavTab.USAGE, "Similar photos", if (scan == null) "Scan first" else "Compare images") {
-                            if (scan != null) onPhotos() else if (!busy) {
-                                if (hasAllFilesAccess) onScanFullStorage() else onRequestAllFilesAccess()
+                    if (scan != null) {
+                        val review = LocalFileReview.current
+                        var old by rememberSaveable { mutableStateOf(false) }
+                        val files by produceState<List<Entry>?>(null, scan, old) {
+                            value = null
+                            val older = old
+                            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                val cutoff = System.currentTimeMillis() - 90L * 86400000
+                                scan.entries.asSequence().filter { !it.folder && !it.isProtected && it.total > 0 &&
+                                    (!older || it.modifiedMillis in 1 until cutoff) }
+                                    .sortedByDescending { it.total }.take(5).toList()
                             }
                         }
-                        Action(NavTab.DUPLICATES, "Duplicates", "Find exact copies", onOpenDuplicates)
+                        Text("Largest files", color = c.fg, fontWeight = FontWeight.Bold)
+                        PillChip("Unchanged for 90+ days", selected = old, onClick = { old = !old })
+                        if (files.isNullOrEmpty()) Text(if (files == null) "Loading…" else "No matching files", color = c.muted)
+                        files.orEmpty().forEach { entry ->
+                            Row(Modifier.fillMaxWidth().clickable { review(entry) }.padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                MediaThumbnail(entry)
+                                Text(entry.name, Modifier.weight(1f).padding(horizontal = 8.dp), color = c.fg,
+                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text(fmtBytes(entry.total), color = c.primary)
+                            }
+                        }
+                        androidx.compose.foundation.layout.FlowRow {
+                            TextButton(onClick = onPhotos) { Text("Similar photos") }
+                            TextButton(onClick = onOpenDuplicates) { Text("Find duplicates") }
+                        }
                     }
+                    TextButton(onClick = onOpenGrowth) { Text("Storage changes · " + spikes.size + " alerts") }
                     if (spikes.isNotEmpty()) {
                         Text("Growing folders", color = c.muted, fontSize = 12.sp)
                         spikes.sortedByDescending { it.deltaBytes }.take(3).forEach { spike ->
@@ -417,6 +425,11 @@ internal fun OverviewScreen(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    if (growthDelta > 0) {
+                        val history = snapshots.inGrowthRange(growthRange.days)
+                        val days = java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(history.first().dateIso), java.time.LocalDate.parse(history.last().dateIso))
+                        if (days > 0) Text("At this rate, about " + (telemetry.freeBytes.toDouble() * days / growthDelta).toLong() + " days until full", color = c.muted)
+                    }
                     GrowthAreaChart(points = growthPoints, lineColor = c.primary)
                 }
             }

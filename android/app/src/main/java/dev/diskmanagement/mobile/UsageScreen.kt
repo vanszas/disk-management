@@ -40,9 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private enum class UsageViewMode(val label: String) { LIST("List"), TREEMAP("Treemap"), TYPES("Types") }
+private enum class UsageViewMode(val label: String) { LIST("List"), GRID("Grid"), TREEMAP("Treemap"), TYPES("Types") }
 
-private enum class FileFilter(val label: String) {
+internal enum class FileFilter(val label: String) {
     ALL("All"),
     FOLDERS("Folders"),
     VIDEO("Video"),
@@ -52,7 +52,7 @@ private enum class FileFilter(val label: String) {
     MODELS("AI models"), PHOTOS("Similar photos"), SIMILAR("Same-size media"), DOCS("Docs")
 }
 
-private fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
+internal fun matchesFilter(entry: Entry, filter: FileFilter): Boolean {
     if (filter == FileFilter.ALL) return true
     if (filter == FileFilter.FOLDERS) return entry.folder
     if (entry.folder) return false
@@ -474,6 +474,39 @@ internal fun UsageScreen(
         }
 
         when (viewMode) {
+            UsageViewMode.GRID -> {
+                if (children.isEmpty()) Text("No matching files", color = c.muted)
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(128.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(children.size, key = { children[it].index }) { pos ->
+                        val (entryIdx, entry) = children[pos]
+                        val checked = entry.id in selected
+                        Column(Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(if (checked) c.primary.copy(alpha = .15f) else c.surface)
+                            .combinedClickable(
+                                    onLongClickLabel = "Select item",
+                                    onLongClick = if (entry.isProtected || deleting) null else ({ select(entry) }),
+                                onClick = {
+                                    focusedIndex = entryIdx
+                                    if (selecting) toggle(entry)
+                                    else if (entry.folder && !entry.isProtected) goToFolder(entryIdx)
+                                    else review(entry)
+                                }).padding(8.dp)) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                MediaThumbnail(entry, Modifier.size(88.dp), 240)
+                                if (!entry.isProtected) androidx.compose.material3.Checkbox(checked, { toggle(entry) },
+                                    modifier = Modifier.align(Alignment.TopEnd), enabled = !deleting)
+                            }
+                            Text(entry.name, color = c.fg, maxLines = 2, minLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            Text(fmtBytes(entry.total), color = c.primary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
             UsageViewMode.LIST -> {
                 LazyColumn(
                     modifier = Modifier.weight(1f),

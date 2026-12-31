@@ -625,8 +625,31 @@ internal fun MoreScreen(
                         var pinDraft by remember(lanPin) { mutableStateOf(lanPin) }
                         var lanStatus by remember { mutableStateOf("") }
                         var lanBusy by remember { mutableStateOf(false) }
+                        val qr = androidx.activity.compose.rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { result ->
+                            val parts = result.contents?.split(" ") ?: return@rememberLauncherForActivityResult
+                            if (parts.size == 3 && parts[0] == "DM1" && parts[1].matches(Regex("http://[0-9.]+:[0-9]+")) && parts[2].matches(Regex("[0-9]{6}"))) {
+                                hostDraft = parts[1]
+                                pinDraft = parts[2]
+                                lanStatus = "Verify the PC address before connecting."
+                            } else lanStatus = "Invalid DiskManagement QR code."
+                        }
                         BentoCard(Modifier.fillMaxWidth()) {
-                            Text("PC Wi-Fi Offload Pairing", color = c.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Wi-Fi transfer", color = c.fg, fontWeight = FontWeight.Bold)
+                            Text("Unencrypted · Use trusted networks only", color = c.muted)
+                            TextButton(enabled = !lanBusy, onClick = {
+                                qr.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats("QR_CODE").setBeepEnabled(false))
+                            }) { Text("Scan PC QR code") }
+                            TextButton(enabled = !lanBusy && pinDraft.length == 6 && hostDraft.isNotBlank(), onClick = {
+                                lanBusy = true
+                                lanStatus = "Receiving 0%"
+                                scope.launch {
+                                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        receivePcFile(context, hostDraft, pinDraft) { lanStatus = "Receiving " + it + "%" }
+                                    }
+                                    lanStatus = result.fold({ "Verified and saved in Downloads" }, { it.message ?: "Download failed" })
+                                    lanBusy = false
+                                }
+                            }) { Text("Receive offered file") }
                             Text(
                                 "Start the LAN Offload Receiver inside DiskManagement Windows (System Tools) and enter its URL & 6-digit PIN here.",
                                 color = c.dim,

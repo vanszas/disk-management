@@ -1280,6 +1280,38 @@ impl SystemToolsView {
                     );
                     if let Some(ref srv) = self.offload_server {
                         let url = srv.url();
+                        ui.collapsing("Pair by QR code", |ui| {
+                            use qrcodegen::{QrCode,QrCodeEcc};
+                            if let Ok(qr) = QrCode::encode_text(&format!("DM1 {} {}", url, srv.pin), QrCodeEcc::Medium) {
+                                let step = (ui.available_width().min(216.) / (qr.size()+8) as f32).floor().max(1.);
+                                let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(step * (qr.size()+8) as f32),egui::Sense::hover());
+                                ui.painter().rect_filled(rect,0.,egui::Color32::WHITE);
+                                for y in 0..qr.size() {
+                                    for x in 0..qr.size() {
+                                        if qr.get_module(x,y) {
+                                            ui.painter().rect_filled(egui::Rect::from_min_size(rect.min+egui::vec2((x+4) as f32,(y+4) as f32)*step,egui::Vec2::splat(step)),0.,egui::Color32::BLACK);
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        ui.label("Trusted LAN only. Anyone with this PIN can receive the offered file once. Restart after 10 failed PIN attempts.");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Offer file to phone…").clicked()
+                                && let Some(path) = pick_file_dialog() {
+                                match std::fs::File::open(&path) {
+                                    Ok(file) if path.is_file() => {
+                                        *srv.offer.lock().unwrap() = Some((path.file_name().unwrap().to_string_lossy().into_owned(),file));
+                                    }
+                                    _ => self.offload_status = Some("Could not open file".into()),
+                                }
+                            }
+                            let mut pending = srv.offer.lock().unwrap();
+                            if let Some((name,_)) = pending.as_ref() {
+                                ui.label(name);
+                                if ui.button("Withdraw").clicked() { pending.take(); }
+                            }
+                        });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("PC URL:").strong().color(text_primary()));
                             ui.label(RichText::new(&url).monospace().color(status_safe()));
